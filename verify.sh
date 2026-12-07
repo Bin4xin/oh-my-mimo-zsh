@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# ==============================================================================
+#  oh-my-mimo-zsh —— 验证脚本（5 步核心检查 + 3 项附加检查）
+#  非交互；任一核心检查失败时以非 0 退出码结束。
+# ==============================================================================
+set -uo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
+
+PASS=0
+FAIL=0
+ok()   { printf '\033[1;32m  ✔ PASS\033[0m %s\n' "$*"; PASS=$((PASS+1)); }
+bad()  { printf '\033[1;31m  ✘ FAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
+info() { printf '\033[1;36m[oh-my-mimo-zsh]\033[0m %s\n' "$*"; }
+head_() { printf '\033[1;36m── %s ──\033[0m\n' "$*"; }
+
+echo
+head_ "步骤 1/5：zsh 版本"
+if out="$(zsh --version 2>&1)"; then
+  echo "    $out"
+  echo "$out" | grep -qE 'zsh [0-9]' && ok "zsh 可用：$(echo "$out" | head -1)" || bad "zsh 版本输出异常"
+else
+  bad "zsh 未安装或无法执行"
+fi
+
+head_ "步骤 2/5：starship 版本"
+if out="$(starship --version 2>&1)"; then
+  echo "    $(echo "$out" | head -1)"
+  echo "    路径: $(command -v starship)"
+  echo "$out" | grep -qE '^starship [0-9]' && ok "starship 可用" || bad "starship 版本输出异常"
+else
+  bad "starship 未安装或无法执行"
+fi
+
+head_ "步骤 3/5：JetBrainsMonoNL Nerd Font Mono 字族"
+if command -v fc-list >/dev/null 2>&1; then
+  faces="$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)"
+  echo "    fc-match: $(fc-match 'JetBrainsMonoNL Nerd Font Mono' 2>/dev/null)"
+  echo "    faces   : $faces"
+  if [ "$faces" -ge 1 ]; then ok "目标字族已安装（$faces 个字面）"; else bad "未找到 JetBrainsMonoNL Nerd Font Mono"; fi
+else
+  bad "fc-list 不可用（fontconfig 未安装）"
+fi
+
+head_ "步骤 4/5：交互式 zsh 解析 STARSHIP_CONFIG"
+cfg="$(zsh -i -c 'echo "$STARSHIP_CONFIG"' 2>/dev/null | tr -d '\r')"
+echo "    $cfg"
+if [ -f "$cfg" ]; then ok "STARSHIP_CONFIG 指向有效文件"; else bad "STARSHIP_CONFIG 无效：${cfg:-<空>}"; fi
+
+head_ "步骤 5/5：随机标语脚本"
+if [ -x "$HOME/.config/starship/random-slogan.zsh" ]; then
+  slogan="$("$HOME/.config/starship/random-slogan.zsh" 2>&1)"
+  echo "    $slogan"
+  case "$slogan" in
+    *"•"*) ok "标语脚本输出正常" ;;
+    *)      bad "标语脚本输出异常" ;;
+  esac
+else
+  bad "~/.config/starship/random-slogan.zsh 不存在或不可执行"
+fi
+
+# ---------------- 附加检查 ----------------
+head_ "附加 A：starship 配置可解析"
+if starship print-config >/dev/null 2>/tmp/omm-verify-err.txt; then
+  ok "starship print-config 退出码 0"
+else
+  bad "starship print-config 解析失败"
+fi
+if [ -s /tmp/omm-verify-err.txt ]; then
+  echo "    stderr:"; sed 's/^/      /' /tmp/omm-verify-err.txt
+  bad "解析过程有 stderr 输出"
+else
+  ok "解析过程无 WARN/ERROR"
+fi
+
+head_ "附加 B：默认 shell"
+cur="$(getent passwd "$USER" 2>/dev/null | cut -d: -f7)"
+echo "    $USER -> $cur"
+case "$cur" in */zsh) ok "默认 shell 已是 zsh" ;; *) bad "默认 shell 不是 zsh：$cur" ;; esac
+
+head_ "附加 C：提示符渲染（去掉 ANSI）"
+prompt="$(cd "$HOME" && starship prompt 2>/dev/null | python3 -c '
+import sys,re
+d=sys.stdin.buffer.read().decode("utf-8","replace")
+d=re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",d)
+print("\n".join(l for l in d.splitlines() if l.strip()))
+' 2>/dev/null)"
+echo "$prompt" | sed 's/^/    /'
+if echo "$prompt" | grep -q '❯❯❯'; then
+  ok "提示符渲染成功（字符模块 [❯❯❯] 存在）"
+else
+  bad "提示符渲染异常"
+fi
+
+echo
+info "结果: PASS=$PASS  FAIL=$FAIL"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0

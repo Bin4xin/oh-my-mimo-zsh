@@ -1,0 +1,250 @@
+"$schema" = 'https://starship.rs/config-schema.json'
+
+format = """
+[╭──░░░▒█](red)\
+$os\
+$username\
+[ ](bg:sapphire fg:red)\
+$memory_usage\
+$battery\
+[](fg:sapphire bg:sky)\
+$localip[ · ](fg:white bg:sky)[](sky)
+[├──░░](green)[░▒█▀▀░░░░█▀▀░░░░█▀█░░░░▀█▀░░░░▀█▀░░░░█▀█░░░░█▀▀░░░░█░░░░░░▀█▀░░](green)
+[├──░░](peach)[░▒▀▀█░░░░█▀▀░░░░█░█░░░░░█░░░░░░█░░░░░█░█░░░░█▀▀░░░░█░░░░░░░█░░░](peach)
+[├──░░](lavender)[░▒▀▀▀░▀░░▀▀▀░▀░░▀░▀░▀░░░▀░░▀░░▀▀▀░▀░░▀░▀░▀░░▀▀▀░▀░░▀▀▀░▀░░░▀░░░](lavender)
+[├──░░░▒█](yellow)[$directory](bg:yellow fg:black)${custom.random_slogan}$git_branch\
+$git_status\
+[](fg:yellow bg:green)\
+$swift\
+$python\
+$rust\
+$c\
+$golang\
+$nodejs\
+$php\
+$java\
+$kotlin\
+$haskell[ · ](fg:white bg:green)\
+[](fg:green)
+[╰─>░░░▒█](rosepink)[$character](bg:rosepink)[](rosepink)\u0020"""
+
+right_format = """
+$cmd_duration
+"""
+palette = 'macintosh'
+
+[directory]
+style = "bg:yellow fg:crust"
+format = "[ $path ]($style)"
+truncation_length = 5
+truncate_to_repo = true
+disabled = false
+
+[directory.substitutions]
+"Documents" = " 󰈙 "
+"Downloads" = "  "
+"Music" = " 󰝚 "
+"Pictures" = "  "
+"Developer" = " 󰲋 "
+
+[character]
+disabled = false
+success_symbol = '[\[❯❯❯\]](bold fg:green bg:rainbowpink)'
+error_symbol   = '[\[❮❮❮\]](bold fg:rosepink bg:rainbowpink)'
+format = '<Bin4xin@Sentinel, Lab Terminal> $symbol'
+
+[memory_usage]
+disabled = false
+threshold = 3
+format = "[$symbol$ram( | $swap)  ]($style)"
+symbol = " 🐏 "
+style = "fg:green bg:sapphire"
+
+[localip]
+ssh_only = false
+format = '[ @$localipv4 ]($style)'
+disabled = false
+style = 'fg:base bg:sky'
+
+[battery]
+disabled = false
+full_symbol = ' 󰁹 '
+charging_symbol = ' 󰂄 '
+discharging_symbol = ' 󰂃 '
+unknown_symbol = ' 󰁽 '
+empty_symbol = ' 󰂎 '
+format = '[| $symbol$percentage  ]($style)'
+
+[[battery.display]]
+threshold = 10
+style = 'fg:red bg:sapphire'
+
+[[battery.display]]
+threshold = 30
+style = 'fg:pink bg:sapphire'
+
+[[battery.display]]
+threshold = 100
+style = 'fg:green bg:sapphire'
+
+[os]
+disabled = false
+style = "bg:red fg:crust"
+
+[os.symbols]
+Windows = "   "
+Ubuntu = "   󰕈"
+SUSE = "   "
+Raspbian = "   󰐿"
+Mint = "   󰣭"
+Macos = "   󰀵"
+Manjaro = "   "
+Linux = "   󰌽"
+Gentoo = "   󰣨"
+Fedora = "   󰣛"
+Alpine = "   "
+Amazon = "   "
+Android = "   "
+AOSC = "   "
+Arch = "   󰣇"
+Artix = "   󰣇"
+CentOS = "   "
+Debian = "   󰣚"
+Redhat = "   󱄛"
+RedHatEnterprise = "   󱄛"
+
+[username]
+show_always = true
+style_user = "bg:red fg:crust"
+style_root = "bg:red fg:crust"
+format = '[ $user   ]($style)'
+
+# ===== random-slogan：随机标语，位于 $git_branch 之前 =====
+[custom.random_slogan]
+command = "zsh ~/.config/starship/random-slogan.zsh | sed -E 's/^•[[:space:]]+/• /; s/[[:space:]]+•$/ •/'"
+shell = ["zsh"]
+when = true
+disabled = false
+style = "bg:yellow fg:crust"
+format = '[ $output ]($style)'
+
+[git_branch]
+symbol = ""
+style = "bg:yellow"
+format = '[[ $symbol $branch ](fg:crust bg:yellow)]($style)'
+
+[git_status]
+style = "bg:yellow"
+format = '[[($all_status$ahead_behind )](fg:crust bg:yellow)]($style)'
+
+[nodejs]
+symbol = ""
+style = "bg:green"
+detect_folders = ['node_modules']
+detect_files = ['package.json']
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+disabled = true
+
+[c]
+symbol = " "
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[rust]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[golang]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[php]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[java]
+symbol = "♨️ "
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[kotlin]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[haskell]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[python]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version)(\(#$virtualenv\)) ](fg:crust bg:green)]($style)'
+
+[swift]
+symbol = ""
+style = "bg:green"
+format = '[[ $symbol( $version) ](fg:crust bg:green)]($style)'
+
+[docker_context]
+symbol = ""
+style = "bg:sapphire"
+format = '[[ $symbol( $context) ](fg:crust bg:sapphire)]($style)'
+
+[conda]
+symbol = "  "
+style = "fg:crust bg:sapphire"
+format = '[$symbol$environment ]($style)'
+ignore_base = false
+
+[time]
+disabled = false
+time_format = "%R"
+style = "bg:lavender"
+format = '[[  $time ](fg:crust bg:lavender)]($style)'
+
+[line_break]
+disabled = false
+
+[cmd_duration]
+show_milliseconds = true
+style= 'fg:green bg:mauve'
+format = '[░░░▒█](mauve)[ 🚀 for $duration]($style)[](mauve)'
+disabled = false
+show_notifications = false
+min_time = 5
+
+[palettes.macintosh]
+white = "#FFFFFF"
+rainbowpink = "#1A0000"
+rosepink = "#F01878"
+rosewater = "#FFCCCC"
+flamingo  = "#FF9999"
+pink      = "#FF99CC"
+mauve     = "#663399"
+red       = "#FF6666"
+maroon    = "#CC3333"
+peach     = "#FF8204"
+yellow    = "#FFCC66"
+green     = "#66CC66"
+teal      = "#339999"
+sky       = "#66CCFF"
+sapphire  = "#3366CC"
+blue      = "#3366FF"
+lavender  = "#9937FB"
+text      = "#333333"
+subtext1  = "#555555"
+subtext0  = "#777777"
+overlay2  = "#AAAAAA"
+overlay1  = "#BBBBBB"
+overlay0  = "#CCCCCC"
+surface2  = "#DDDDDD"
+surface1  = "#E5E5E5"
+surface0  = "#EEEEEE"
+base      = "#F5F0E6"
+mantle    = "#E8DDD0"
+crust     = "#333333"

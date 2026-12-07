@@ -1,0 +1,15 @@
+# 编辑器 / 操作系统临时文件
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 安装/备份产物（install.ps1 会在用户目录生成 .bak.*，不应进仓库）
+*.bak
+*.bak.*
+*.log
+
+# 本地私有覆盖（个人定制配置，不入库）
+starship.local.toml
