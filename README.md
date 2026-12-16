@@ -51,7 +51,8 @@ cd /home/bin4xin/aiWorkspace/oh-my-mimo-zsh
 1. **平台识别**：`uname` → 只跑 `linux`/`macos` 对应分支；Ubuntu 走 apt 分支。
 2. **apt 源**：自动改写为清华 TUNA `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`
    （改前备份 `ubuntu.sources.bak.<时间戳>`）；`apt-get update` 失败则回滚原始源重试并报告。
-3. **依赖**：`apt-get install -y --no-install-recommends zsh git curl unzip fontconfig python3`。
+3. **依赖**：`apt-get install -y --no-install-recommends zsh git curl unzip fontconfig python3`，
+   另装 `zsh-autosuggestions`（apt 优先，失败则按代理顺序 `git clone` 到 `~/.zsh/zsh-autosuggestions`）。
 4. **starship**：Ubuntu apt 候选只有 1.22.1（过旧），因此走官方安装脚本并把 `base-url`
    指向代理：`--base-url "https://ghfast.top/https://github.com/starship/starship/releases"`，
    安装到 `~/.local/bin/starship`（实测 1.28.0）。
@@ -157,17 +158,33 @@ $env:STARSHIP_LOG='debug'; starship explain
 
 ## 验证
 
-`verify.sh` 会打印每一步的真实命令与真实输出，并给出 PASS/FAIL 计数（共 9 项断言：5 步核心 + 4 项附加）：
+`verify.sh` 会打印每一步的真实命令与真实输出，并给出 PASS/FAIL 计数（共 11 项断言：5 步核心 + 6 项附加）：
 
 1. `zsh --version`
 2. `starship --version`
 3. `fc-list` / `fc-match` 确认 `JetBrainsMonoNL Nerd Font Mono`（16 个字面）
 4. `zsh -i -c 'echo "$STARSHIP_CONFIG"'`
 5. 直接执行 `~/.config/starship/random-slogan.zsh`
-6. 附加：`starship print-config` 解析、`getent passwd` 默认 shell、pty 渲染提示符
+6. 附加：`starship print-config` 解析、`getent passwd` 默认 shell、pty 渲染提示符、
+   `HISTFILE/HISTSIZE/SAVEHIST` 与 `zsh-autosuggestions` 是否加载
 
 `verify.ps1` 对应 5 步核心 + 4 项附加（A 配置可解析 / B profile / C 提示符渲染 /
 **D 标语模块渲染**）。附加 D 是「标语空白」故障的回归检查：直接看真实提示符里有没有 `•`。
+
+## zsh history 与 autosuggestions
+
+`files/zshrc` 里带一段带标记的块（`# >>> oh-my-mimo-zsh: history + autosuggestions >>>`），
+重复安装时会被整块替换，不会叠加：
+
+| 项 | 值 |
+|---|---|
+| `HISTFILE` | `~/.zsh_history`（权限 600） |
+| `HISTSIZE` / `SAVEHIST` | 50000 / 50000 |
+| `setopt` | `SHARE_HISTORY` `HIST_IGNORE_ALL_DUPS` `HIST_IGNORE_SPACE` `HIST_REDUCE_BLANKS` `HIST_VERIFY` `HIST_FCNTL_LOCK` |
+| 插件加载 | 依次探测 `/usr/share/zsh-autosuggestions/` → `/usr/share/zsh/plugins/...` → `~/.zsh/zsh-autosuggestions/`，命中即 `source` |
+
+`SHARE_HISTORY` 会同时打开 `EXTENDED_HISTORY`，历史文件里带时间戳（`fc -l` 仍可正常读）。
+zsh 的 `-c` 一次性 shell **不会**加载历史文件，所以验证历史请用真实交互终端（或 `pty`）。
 
 ## 提示符效果
 

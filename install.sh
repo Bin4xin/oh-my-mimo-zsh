@@ -192,7 +192,44 @@ install_font() {
   return 1
 }
 
-# ---------- 5. 配置文件 ----------
+# ---------- 5. zsh 插件：autosuggestions ----------
+install_plugins() {
+  # 1) 优先 apt（Debian/Ubuntu 自带 zsh-autosuggestions，不需要连 GitHub）
+  if [ "$PKG" = "apt" ]; then
+    if dpkg -s zsh-autosuggestions >/dev/null 2>&1; then
+      ok "zsh-autosuggestions 已安装 (apt)"
+      return 0
+    fi
+    if DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
+         zsh-autosuggestions >/dev/null 2>&1; then
+      ok "已安装 zsh-autosuggestions (apt)"
+      return 0
+    fi
+    warn "apt 安装 zsh-autosuggestions 失败，改用 git clone"
+  fi
+
+  # 2) 回退：git clone 到 ~/.zsh/zsh-autosuggestions（按代理顺序）
+  local dest="$HOME/.zsh/zsh-autosuggestions"
+  if [ -f "$dest/zsh-autosuggestions.zsh" ]; then
+    ok "zsh-autosuggestions 已存在: $dest"
+    return 0
+  fi
+  mkdir -p "$HOME/.zsh"
+  local p url
+  for p in "${PROXIES[@]}"; do
+    url="${p}https://github.com/zsh-users/zsh-autosuggestions.git"
+    log "尝试克隆 zsh-autosuggestions: ${url}"
+    if git clone --depth 1 "$url" "$dest" >/dev/null 2>&1; then
+      ok "已安装 zsh-autosuggestions → $dest"
+      return 0
+    fi
+    rm -rf "$dest"
+  done
+  warn "zsh-autosuggestions 安装失败（zshrc 里做了存在性判断，不影响其它功能）"
+  return 1
+}
+
+# ---------- 6. 配置文件 ----------
 install_config() {
   mkdir -p "$HOME/.config/starship"
   # 图标回填：demo.starship 是基准，防止配置文件里的 nerd font 私用区码位被清空
@@ -223,7 +260,7 @@ install_config() {
   fi
 }
 
-# ---------- 6. 默认 shell ----------
+# ---------- 7. 默认 shell ----------
 set_default_shell() {
   local sh; sh="$(command -v zsh)"
   need_root "切换默认 shell" || return 1
@@ -248,6 +285,7 @@ main() {
   install_deps  || warn "依赖安装未完全成功，继续"
   install_starship || warn "starship 安装未成功，继续"
   [ "$PLATFORM" = "linux" ] && install_font || warn "字体需手动安装"
+  install_plugins || warn "zsh 插件安装未成功，继续"
   install_config
   [ "$CHANGE_SHELL" = 1 ] && set_default_shell
 

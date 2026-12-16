@@ -1,4 +1,30 @@
 
 export PATH="$HOME/.local/bin:$PATH"
 export STARSHIP_CONFIG="$HOME/.config/starship.toml"
+
+# >>> oh-my-mimo-zsh: history + autosuggestions >>>
+# ---- history（持久化 + 多终端共享）----
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=50000
+SAVEHIST=50000
+setopt SHARE_HISTORY          # 多终端实时共享历史
+setopt HIST_IGNORE_ALL_DUPS   # 重复命令只保留最新一条
+setopt HIST_IGNORE_SPACE      # 空格开头的命令不写入历史
+setopt HIST_REDUCE_BLANKS     # 写入前压缩多余空白
+setopt HIST_VERIFY            # 展开 !! 后先回显、确认再执行
+setopt HIST_FCNTL_LOCK        # 用 fcntl 加锁，多终端同时写历史更安全
+
+# ---- zsh-autosuggestions ----
+# 候选路径：apt 包（/usr/share/zsh-autosuggestions）或手动 clone 到 ~/.zsh/
+for _asg in /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh \
+            /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh \
+            "$HOME/.zsh/zsh-autosuggestions/zsh-autosuggestions.zsh"; do
+  if [ -f "$_asg" ]; then
+    source "$_asg"
+    break
+  fi
+done
+unset _asg
+# <<< oh-my-mimo-zsh <<<
+
 eval "$(starship init zsh)"

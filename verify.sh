@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  oh-my-mimo-zsh —— 验证脚本（5 步核心检查 + 3 项附加检查）
+#  oh-my-mimo-zsh —— 验证脚本（5 步核心检查 + 4 项附加检查）
 #  非交互；任一核心检查失败时以非 0 退出码结束。
 # ==============================================================================
 set -uo pipefail
@@ -90,6 +90,23 @@ if echo "$prompt" | grep -q '❯❯❯'; then
   ok "提示符渲染成功（字符模块 [❯❯❯] 存在）"
 else
   bad "提示符渲染异常"
+fi
+
+head_ "附加 D：zsh history 与 autosuggestions"
+hist_vars="$(zsh -i -c 'printf "HISTFILE=%s\nHISTSIZE=%s\nSAVEHIST=%s\n" "$HISTFILE" "$HISTSIZE" "$SAVEHIST"' 2>/dev/null | tr -d '\r')"
+echo "$hist_vars" | sed 's/^/    /'
+hf="$(echo "$hist_vars" | sed -n 's/^HISTFILE=//p')"
+hs="$(echo "$hist_vars" | sed -n 's/^HISTSIZE=//p')"
+sh_="$(echo "$hist_vars" | sed -n 's/^SAVEHIST=//p')"
+if [ -n "$hf" ] && [ "${hs:-0}" -gt 0 ] && [ "${sh_:-0}" -gt 0 ]; then
+  ok "history 已配置（持久化到 $hf，容量 $hs）"
+else
+  bad "history 未配置（HISTFILE/HISTSIZE/SAVEHIST 为空或 0）"
+fi
+if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' 2>/dev/null; then
+  ok "zsh-autosuggestions 已加载"
+else
+  bad "zsh-autosuggestions 未加载（apt install zsh-autosuggestions 后重开终端）"
 fi
 
 echo
