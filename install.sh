@@ -181,8 +181,8 @@ install_starship() {
   for p in "${PROXIES[@]}"; do
     base="${p}https://github.com/starship/starship/${rel_path}"
     log "尝试下载 starship: ${base}/${asset}"
-    if curl -fL --connect-timeout 8 --max-time 180 -o "$tgz" "${base}/${asset}" \
-       && curl -fL --connect-timeout 8 --max-time 60 -o "$sums" "${base}/${asset}.sha256"; then
+    if curl -fsSL --connect-timeout 8 --max-time 180 -o "$tgz" "${base}/${asset}" \
+       && curl -fsSL --connect-timeout 8 --max-time 60 -o "$sums" "${base}/${asset}.sha256"; then
       got=1; break
     fi
     rm -f "$tgz" "$sums"
@@ -272,8 +272,8 @@ install_font() {
         fi
         out="$dest/JetBrainsMonoNLNerdFontMono-${f}.ttf"
         url="${base}/JetBrainsMonoNLNerdFontMono-${f}.ttf"
-        log "下载字体 ${i}/${#FONT_FACES[@]}: ${v}/${f}"
-        if ! curl -fL --connect-timeout 8 --max-time 120 -o "$out.tmp" "$url" \
+        log "下载字体 ${i}/${#FONT_FACES[@]}: ${v}/${f} ← ${base%%/gh*}"
+        if ! curl -fsSL --connect-timeout 8 --max-time 120 -o "$out.tmp" "$url" \
            || ! is_ttf "$out.tmp"; then
           rm -f "$out.tmp"; all_ok=0; break
         fi
@@ -304,7 +304,7 @@ install_font() {
       url="${p}https://github.com/ryanoasis/nerd-fonts/releases/download/${v}/JetBrainsMono.zip"
       out="${tmp}/${v}-JetBrainsMono.zip"
       log "尝试下载字体 zip: ${url}"
-      if curl -fL --retry 1 --connect-timeout 8 --max-time 300 \
+      if curl -fsSL --retry 1 --connect-timeout 8 --max-time 300 \
               -C - -o "$out" "$url" >/dev/null 2>&1 \
          && unzip -tqq "$out" >/dev/null 2>&1; then
         # 只取目标字族（NL=无连字, Mono=等宽）
