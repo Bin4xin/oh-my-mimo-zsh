@@ -5,6 +5,13 @@
 # ==============================================================================
 set -uo pipefail
 
+# ---------- set -u 兜底：容器/CI 中 USER、HOME 可能未绑定 ----------
+# （历史缺陷：附加检查 B 引用 $USER 触发 "USER: unbound variable" 中断验证）
+: "${USER:=$(id -un 2>/dev/null || printf 'root')}"
+: "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6)}"
+: "${HOME:=/root}"
+export USER HOME
+
 export PATH="$HOME/.local/bin:$PATH"
 
 PASS=0

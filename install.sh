@@ -1,27 +1,41 @@
 #!/usr/bin/env bash
 # ==============================================================================
 #  oh-my-mimo-zsh —— zsh + starship + JetBrainsMonoNL Nerd Font Mono 一键部署
-#  完全非交互（无任何 y/N 提问），apt 走清华 TUNA，GitHub 资产走多级代理回退。
+#  完全非交互（无任何 y/N 提问），apt 走清华 TUNA；starship 直接下载官方
+#  tarball 并对官方 .sha256 校验（失败显式终止）；GitHub 资产走 CDN/多级代理回退。
 #
 #  用法:
 #     ./install.sh                 # 完整安装（默认）
 #     ./install.sh --no-verify     # 安装后不跑验证
 #     ./install.sh --keep-zshrc    # 不覆盖已有 ~/.zshrc（改为追加）
 #     ./install.sh --no-shell      # 不改默认 shell
+#
+#  环境变量:
+#     STARSHIP_VERSION=v1.28.0     # 固定 starship 版本（默认 latest）
 # ==============================================================================
 set -euo pipefail
+
+# ---------- set -u 兜底：容器/CI 中 USER、HOME 可能未绑定 ----------
+# （历史缺陷：set_default_shell 引用 $USER 在 CI 中触发 "USER: unbound variable" 中断）
+: "${USER:=$(id -un 2>/dev/null || printf 'root')}"
+: "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6)}"
+: "${HOME:=/root}"
+export USER HOME
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FILES_DIR="$SCRIPT_DIR/files"
 TS="$(date +%Y%m%d-%H%M%S)"
 
-# GitHub 代理优先级：最快可用者在前（实测 ghfast.top 最快）
-PROXIES=("https://ghfast.top/" "https://gh-proxy.com/" "https://ghproxy.net/" "")
+# 让 starship/zsh 工具在当前进程立即可用
+export PATH="$HOME/.local/bin:$PATH"
+
+# GitHub 代理优先级：按国内实测重排 —— gh-proxy.com 最稳，ghfast.top 部分网络
+# DNS 不可解析（秒失败但无害），ghproxy.net 偶发 502，直连 github 放最后兜底
+PROXIES=("https://gh-proxy.com/" "https://ghfast.top/" "https://ghproxy.net/" "")
 # nerd-fonts 版本回退顺序
 NF_VERSIONS=("v3.5.1" "v3.2.1" "v3.0.2" "v2.3.3")
-# 资产名：官方文档写的是 JetBrainsMonoNL.zip，但该资产在所有版本中都不存在，
-#         JetBrainsMono.zip 内含 JetBrainsMonoNLNerdFontMono-*.ttf（目标字族）
-NF_ASSETS=("JetBrainsMonoNL.zip" "JetBrainsMono.zip")
+# 资产说明：官方文档写的是 JetBrainsMonoNL.zip，但该资产在所有版本中都不存在
+#         （JetBrainsMono.zip 内含目标字族），故 zip 回退只取 JetBrainsMono.zip
 
 RUN_VERIFY=1
 KEEP_ZSHRC=0
@@ -31,7 +45,7 @@ for arg in "$@"; do
     --no-verify)  RUN_VERIFY=0 ;;
     --keep-zshrc) KEEP_ZSHRC=1 ;;
     --no-shell)   CHANGE_SHELL=0 ;;
-    -h|--help)    sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "未知参数: $arg" >&2; exit 2 ;;
   esac
 done
@@ -109,50 +123,127 @@ install_deps() {
     apt)
       setup_apt_mirror || return 1
       DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
-        zsh git curl unzip fontconfig python3 >/dev/null \
-        && ok "已安装: zsh git curl unzip fontconfig python3"
+        zsh git curl unzip fontconfig python3 ca-certificates >/dev/null \
+        && ok "已安装: zsh git curl unzip fontconfig python3 ca-certificates"
       ;;
-    dnf)    $SUDO dnf install -y zsh git curl unzip fontconfig python3 >/dev/null && ok "已安装依赖(dnf)" ;;
-    pacman) $SUDO pacman -S --noconfirm zsh git curl unzip fontconfig python3 >/dev/null && ok "已安装依赖(pacman)" ;;
+    dnf)    $SUDO dnf install -y zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(dnf)" ;;
+    pacman) $SUDO pacman -S --noconfirm zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(pacman)" ;;
     *)      warn "未识别的包管理器，仅安装 curl/unzip（若缺失）" ;;
   esac
 }
 
 # ---------- 3. starship ----------
+# 上游官方 install.sh 在 bash（非 POSIX 模式）下会直接 exit 1（10ms 级失败），
+# 且只认 BIN_DIR 不认 INSTALL_DIR；这里改为：直下官方 tarball + 官方 .sha256 校验。
+starship_target() {
+  local os arch
+  os="$(uname -s)"; arch="$(uname -m)"
+  case "$os" in
+    Linux)
+      case "$arch" in
+        x86_64|amd64)  printf 'x86_64-unknown-linux-musl' ;;
+        aarch64|arm64) printf 'aarch64-unknown-linux-musl' ;;
+        armv7l|armv6l) printf 'arm-unknown-linux-musleabihf' ;;
+        *) return 1 ;;
+      esac ;;
+    Darwin)
+      case "$arch" in
+        x86_64|amd64)  printf 'x86_64-apple-darwin' ;;
+        aarch64|arm64) printf 'aarch64-apple-darwin' ;;
+        *) return 1 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
 install_starship() {
   if command -v starship >/dev/null 2>&1; then
     ok "starship 已存在: $(starship --version | head -1)  ($(command -v starship))"
     return 0
   fi
-  local inst; inst="$(mktemp)"
-  local got=0
-  if curl -fsSL --max-time 40 https://starship.rs/install.sh -o "$inst"; then
-    got=1
-  else
-    local p
-    for p in "${PROXIES[@]}"; do
-      [ -z "$p" ] && continue
-      if curl -fsSL --max-time 40 "${p}https://raw.githubusercontent.com/starship/starship/master/install.sh" -o "$inst"; then got=1; break; fi
-    done
+  local target
+  if ! target="$(starship_target)"; then
+    err "starship 不支持的平台/架构: $(uname -s)/$(uname -m)"
+    return 1
   fi
-  [ "$got" = 1 ] || { warn "无法获取 starship 安装脚本"; return 1; }
 
-  local base
-  for base in "https://ghfast.top/https://github.com/starship/starship/releases" \
-              "https://gh-proxy.com/https://github.com/starship/starship/releases" \
-              "https://github.com/starship/starship/releases"; do
-    log "尝试安装 starship，base-url=${base}"
-    if INSTALL_DIR="$HOME/.local/bin" bash "$inst" --yes --base-url "$base" >/dev/null 2>&1; then
-      export PATH="$HOME/.local/bin:$PATH"
-      ok "starship 安装完成: $(starship --version | head -1) → $HOME/.local/bin/starship"
-      return 0
+  local ver="${STARSHIP_VERSION:-latest}" rel_path asset
+  if [ "$ver" = "latest" ]; then
+    rel_path="releases/latest/download"
+  else
+    rel_path="releases/download/${ver}"
+  fi
+  asset="starship-${target}.tar.gz"
+
+  local tmp; tmp="$(mktemp -d)"
+  local tgz="$tmp/$asset" sums="$tmp/$asset.sha256"
+  local got=0 p base
+  for p in "${PROXIES[@]}"; do
+    base="${p}https://github.com/starship/starship/${rel_path}"
+    log "尝试下载 starship: ${base}/${asset}"
+    if curl -fL --connect-timeout 8 --max-time 180 -o "$tgz" "${base}/${asset}" \
+       && curl -fL --connect-timeout 8 --max-time 60 -o "$sums" "${base}/${asset}.sha256"; then
+      got=1; break
     fi
+    rm -f "$tgz" "$sums"
   done
-  warn "starship 安装失败"
-  return 1
+  if [ "$got" != 1 ]; then
+    err "starship 下载失败：所有源均不可用（gh-proxy/ghfast/ghproxy.net/直连）"
+    rm -rf "$tmp"
+    return 1
+  fi
+
+  # 官方 .sha256 校验（容忍 "hash" 或 "hash  filename" 两种格式）
+  local expected actual
+  expected="$(head -1 "$sums" | awk '{print $1}' | tr -d '\r')"
+  if ! printf '%s' "$expected" | grep -qE '^[0-9a-f]{64}$'; then
+    err "starship 校验和文件格式异常: $(head -c 80 "$sums" 2>/dev/null || true)"
+    rm -rf "$tmp"
+    return 1
+  fi
+  actual="$(sha256sum "$tgz" | awk '{print $1}')"
+  if [ "$expected" != "$actual" ]; then
+    err "starship sha256 校验失败: 期望 ${expected} 实际 ${actual}（拒绝安装）"
+    rm -rf "$tmp"
+    return 1
+  fi
+  ok "starship sha256 校验通过: ${actual}"
+
+  if ! tar -xzf "$tgz" -C "$tmp" starship || [ ! -f "$tmp/starship" ]; then
+    err "starship tarball 解压失败"
+    rm -rf "$tmp"
+    return 1
+  fi
+  mkdir -p "$HOME/.local/bin" || { err "无法创建 $HOME/.local/bin"; rm -rf "$tmp"; return 1; }
+  if ! install -m 0755 "$tmp/starship" "$HOME/.local/bin/starship"; then
+    err "starship 安装到 $HOME/.local/bin 失败"
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+  ok "starship 安装完成: $(starship --version | head -1) → $HOME/.local/bin/starship"
+  return 0
 }
 
 # ---------- 4. JetBrainsMonoNL Nerd Font Mono ----------
+# 目标字族只存在于 nerd-fonts 修补产物（JetBrainsMonoNLNerdFontMono-*.ttf），
+# 官方 JetBrains/JetBrainsMono 仓库（未修补）无法替代。
+# 下载策略（按国内实测速度重排）：
+#   Tier A: jsdelivr CDN 直取仓库内单个 TTF（实测 fastly 节点 ~800KB/s，文件小、免解压）
+#   Tier B: 官方 release zip 经 GitHub 代理回退（兜底）
+# 单源超时缩短、总预算封顶；全部失败时明确报错降级（由 main 提示手动安装）。
+FONT_FACES=(Regular Bold Italic BoldItalic Light LightItalic Medium MediumItalic \
+            SemiBold SemiBoldItalic ExtraBold ExtraBoldItalic Thin ThinItalic \
+            ExtraLight ExtraLightItalic)
+FONT_BUDGET=540   # 字体阶段总时长预算（秒），超时明确降级
+
+# 校验 TTF 魔数（00010000 / OTTO / true），防止拿到 HTML 错误页
+is_ttf() {
+  local m
+  m="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+  case "$m" in 00010000|4f54544f|74727565) return 0 ;; *) return 1 ;; esac
+}
+
 install_font() {
   local dest="$HOME/.local/share/fonts/JetBrainsMonoNL"
   mkdir -p "$dest"
@@ -162,33 +253,82 @@ install_font() {
     ok "字体已存在（JetBrainsMonoNL Nerd Font Mono），跳过下载"
     return 0
   fi
-  local tmp; tmp="$(mktemp -d)"
+  local start=$SECONDS
+  local budget_hit=0
 
-  local p a v out url
-  for p in "${PROXIES[@]}"; do
-    for a in "${NF_ASSETS[@]}"; do
-      for v in "${NF_VERSIONS[@]}"; do
-        url="${p}https://github.com/ryanoasis/nerd-fonts/releases/download/${v}/${a}"
-        out="${tmp}/${v}-${a}-$(printf %s "$p" | md5sum | cut -c1-8).zip"
-        log "尝试下载字体: ${url}"
-        if curl -fL --retry 2 --retry-delay 3 --connect-timeout 20 --max-time 2400 \
-                -C - -o "$out" "$url" >/dev/null 2>&1 \
-           && unzip -tqq "$out" >/dev/null 2>&1; then
-          # 只取目标字族（NL=无连字, Mono=等宽）
-          unzip -o -j "$out" 'JetBrainsMonoNLNerdFontMono-*.ttf' -d "$dest" >/dev/null
-          # 清掉同包内其它字族，保证“只安装 JetBrainsMonoNL Nerd Font Mono”
-          find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
-          fc-cache -f "$dest" >/dev/null 2>&1
-          ok "字体安装完成（${v}/${a}）→ $dest"
-          rm -rf "$tmp"
+  # ----- Tier A: jsdelivr CDN 直取仓库内已修补 TTF -----
+  local v p url out i f base all_ok
+  for p in "https://fastly.jsdelivr.net/gh" "https://cdn.jsdelivr.net/gh"; do
+    for v in "${NF_VERSIONS[@]}"; do
+      if [ $((SECONDS - start)) -ge "$FONT_BUDGET" ]; then budget_hit=1; break; fi
+      base="${p}/ryanoasis/nerd-fonts@${v}/patched-fonts/JetBrainsMono/NoLigatures"
+      all_ok=1
+      i=0
+      for f in "${FONT_FACES[@]}"; do
+        i=$((i+1))
+        if [ $((SECONDS - start)) -ge "$FONT_BUDGET" ]; then
+          warn "字体下载已超预算 ${FONT_BUDGET}s，停止当前源"
+          all_ok=0; budget_hit=1; break
+        fi
+        out="$dest/JetBrainsMonoNLNerdFontMono-${f}.ttf"
+        url="${base}/JetBrainsMonoNLNerdFontMono-${f}.ttf"
+        log "下载字体 ${i}/${#FONT_FACES[@]}: ${v}/${f}"
+        if ! curl -fL --connect-timeout 8 --max-time 120 -o "$out.tmp" "$url" \
+           || ! is_ttf "$out.tmp"; then
+          rm -f "$out.tmp"; all_ok=0; break
+        fi
+        mv -f "$out.tmp" "$out"
+      done
+      if [ "$all_ok" = 1 ]; then
+        find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
+        fc-cache -f "$dest" >/dev/null 2>&1 || true
+        if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+          ok "字体安装完成（${v} / jsdelivr，耗时 $((SECONDS - start))s）→ $dest"
           return 0
         fi
-        rm -f "$out"
-      done
+        warn "jsdelivr 字体已下载但 fc-list 未识别，继续回退"
+      fi
+      [ "$budget_hit" = 1 ] && break
+    done
+    [ "$budget_hit" = 1 ] && break
+  done
+
+  # ----- Tier B: 官方 release zip 经 GitHub 代理回退 -----
+  # JetBrainsMonoNL.zip 在所有版本中均不存在（官方命名如此），只取 JetBrainsMono.zip
+  local tmp; tmp="$(mktemp -d)"
+  for p in "${PROXIES[@]}"; do
+    for v in "${NF_VERSIONS[@]}"; do
+      if [ $((SECONDS - start)) -ge "$FONT_BUDGET" ]; then
+        break 2
+      fi
+      url="${p}https://github.com/ryanoasis/nerd-fonts/releases/download/${v}/JetBrainsMono.zip"
+      out="${tmp}/${v}-JetBrainsMono.zip"
+      log "尝试下载字体 zip: ${url}"
+      if curl -fL --retry 1 --connect-timeout 8 --max-time 300 \
+              -C - -o "$out" "$url" >/dev/null 2>&1 \
+         && unzip -tqq "$out" >/dev/null 2>&1; then
+        # 只取目标字族（NL=无连字, Mono=等宽）
+        unzip -o -j "$out" 'JetBrainsMonoNLNerdFontMono-*.ttf' -d "$dest" >/dev/null || true
+        # 清掉同包内其它字族，保证"只安装 JetBrainsMonoNL Nerd Font Mono"
+        find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
+        fc-cache -f "$dest" >/dev/null 2>&1 || true
+        if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+          rm -rf "$tmp"
+          ok "字体安装完成（${v} / ${p:-直连}，耗时 $((SECONDS - start))s）→ $dest"
+          return 0
+        fi
+        warn "zip 已下载但 fc-list 未识别，继续回退"
+      fi
+      rm -f "$out"
     done
   done
   rm -rf "$tmp"
-  err "字体下载失败（已尝试 ${#PROXIES[@]} 代理 × ${#NF_ASSETS[@]} 资产 × ${#NF_VERSIONS[@]} 版本）"
+  # 部分字族已装上（如预算中断于半途）：fc-list 可识别即视为可用，但明确提示
+  if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+    warn "字体仅部分下载成功（耗时 $((SECONDS - start))s），已装字族可满足提示符渲染，其余字重可稍后补装"
+    return 0
+  fi
+  err "字体下载失败：已尝试 jsdelivr CDN + ${#PROXIES[@]} 代理 × ${#NF_VERSIONS[@]} 版本，总耗时 $((SECONDS - start))s"
   return 1
 }
 
@@ -283,11 +423,17 @@ main() {
   esac
 
   install_deps  || warn "依赖安装未完全成功，继续"
-  install_starship || warn "starship 安装未成功，继续"
-  [ "$PLATFORM" = "linux" ] && install_font || warn "字体需手动安装"
+  install_starship || die "starship 安装失败：下载或 sha256 校验未通过，终止安装（不再继续）"
+  if [ "$PLATFORM" = "linux" ]; then
+    install_font || warn "字体安装未成功：提示符图标可能显示为方块，可稍后手动安装 JetBrainsMonoNL Nerd Font Mono"
+  else
+    warn "非 Linux 平台：字体需手动安装"
+  fi
   install_plugins || warn "zsh 插件安装未成功，继续"
   install_config
-  [ "$CHANGE_SHELL" = 1 ] && set_default_shell
+  if [ "$CHANGE_SHELL" = 1 ]; then
+    set_default_shell || true
+  fi
 
   if [ "$RUN_VERIFY" = 1 ] && [ -x "$SCRIPT_DIR/verify.sh" ]; then
     echo
