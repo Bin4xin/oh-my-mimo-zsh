@@ -20,7 +20,12 @@ zsh + [starship](https://starship.rs) + **JetBrainsMonoNL Nerd Font Mono** 的�
 │   ├── random-slogan.zsh       → ~/.config/starship/random-slogan.zsh (+ .sh 兼容名)
 │   ├── random-slogan.ps1       → ~/.config\starship\random-slogan.ps1
 │   ├── zshrc                   → ~/.zshrc
-│   └── profile.ps1             → $PROFILE (Windows PowerShell 5.1 与 PowerShell 7)
+│   ├── profile.ps1             → $PROFILE (Windows PowerShell 5.1 与 PowerShell 7)
+│   └── vendor/                 # 仓库自带资产（本地优先，零下载，见 MANIFEST.md）
+│       ├── starship/starship-x86_64-unknown-linux-musl.tar.gz  # v1.28.0（官方 tarball）
+│       ├── fonts/JetBrainsMonoNLNerdFontMono-*.ttf ×16         # nerd-fonts v3.5.1
+│       ├── SHA256SUMS          # 完整性基线（sha256sum -c）
+│       └── MANIFEST.md         # 来源 / 许可 / 升级流程
 └── reference/          # 上游原始文件，仅供比对
     ├── upstream-starship.toml
     ├── upstream-starship-win.toml
@@ -53,24 +58,25 @@ cd /home/bin4xin/aiWorkspace/oh-my-mimo-zsh
    （改前备份 `ubuntu.sources.bak.<时间戳>`）；`apt-get update` 失败则回滚原始源重试并报告。
 3. **依赖**：`apt-get install -y --no-install-recommends zsh git curl unzip fontconfig python3`，
    另装 `zsh-autosuggestions`（apt 优先，失败则按代理顺序 `git clone` 到 `~/.zsh/zsh-autosuggestions`）。
-4. **starship**：Ubuntu apt 候选只有 1.22.1（过旧），因此走官方安装脚本并把 `base-url`
-   指向代理：`--base-url "https://ghfast.top/https://github.com/starship/starship/releases"`，
-   安装到 `~/.local/bin/starship`（实测 1.28.0）。
-5. **字体**：nerd-fonts 的 `JetBrainsMonoNL.zip` 资产**在所有版本中都不存在**（GitHub API 已确认
-   v3.5.1 只有 `JetBrainsMono.zip` / `JetBrainsMono.tar.xz`），故回退到 `JetBrainsMono.zip`，
-   从中只取 `JetBrainsMonoNLNerdFontMono-*.ttf`（16 个字面，字族名 `JetBrainsMonoNL Nerd Font Mono`），
-   删掉同包内其它字族后 `fc-cache -f`。
+4. **starship**：**本地优先** —— 用仓库自带 `files/vendor/starship/` 的官方 tarball
+   （v1.28.0，对 `SHA256SUMS` 校验，零网络）；版本被 `STARSHIP_VERSION` 覆盖或
+   vendor 文件缺失/损坏时回退网络：按代理顺序下载官方 tarball + 官方 `.sha256` 校验
+   （失败显式终止），装到 `~/.local/bin/starship`。
+5. **字体**：**本地优先** —— 用仓库自带 `files/vendor/fonts/` 的 16 个字重
+   （nerd-fonts v3.5.1，逐文件对 `SHA256SUMS` 校验，零网络），拷入
+   `~/.local/share/fonts` 后 `fc-cache -f`（字族名 `JetBrainsMonoNL Nerd Font Mono`）；
+   任一文件缺失/损坏则清场回退网络：jsdelivr CDN 直取单个 TTF → 官方 zip 经代理回退。
 6. **配置**：按上表复制到 `~/.config` 与 `~`。
 7. **默认 shell**：`chsh` 遇 `PAM: Authentication failure` 时改用 `sudo chsh -s /usr/bin/zsh $USER`。
 
 **GitHub 代理回退顺序**（脚本内 `PROXIES` 数组，可自行调整）：
 
-| 代理 | 实测结果 |
+| 代理 | 实测结果（2026-12） |
 |---|---|
-| `https://ghfast.top/` | 可用，最快（本次所有资产均走它） |
-| `https://gh-proxy.com/` | 可用，较慢；`api.github.com` 路径可用 |
-| `https://ghproxy.net/` | 500 / 403，不可用 |
-| 直连 github.com | 连接被重置，不可用 |
+| `https://gh-proxy.com/` | 最稳，实测首选（install.sh 默认第一顺位） |
+| `https://ghfast.top/` | 部分网络 DNS 不可解析（秒失败但无害，仍留在回退链） |
+| `https://ghproxy.net/` | 偶发 502 / 403，不稳定 |
+| 直连 github.com | 最后兜底；部分网络连接被重置 |
 
 ## Windows 分支
 

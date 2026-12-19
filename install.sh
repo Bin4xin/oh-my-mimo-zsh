@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
 #  oh-my-mimo-zsh —— zsh + starship + JetBrainsMonoNL Nerd Font Mono 一键部署
-#  完全非交互（无任何 y/N 提问），apt 走清华 TUNA；starship 直接下载官方
-#  tarball 并对官方 .sha256 校验（失败显式终止）；GitHub 资产走 CDN/多级代理回退。
+#  完全非交互（无任何 y/N 提问），apt 走清华 TUNA；starship / 字体**本地优先**
+#  （仓库自带 files/vendor/ 资产，对 SHA256SUMS 校验，零网络），缺失/损坏或
+#  非 x86_64 Linux 时回退网络：starship 直下官方 tarball + 官方 .sha256 校验
+#  （失败显式终止），字体走 CDN/多级代理回退。
 #
 #  用法:
 #     ./install.sh                 # 完整安装（默认）
@@ -11,7 +13,7 @@
 #     ./install.sh --no-shell      # 不改默认 shell
 #
 #  环境变量:
-#     STARSHIP_VERSION=v1.28.0     # 固定 starship 版本（默认 latest）
+#     STARSHIP_VERSION=v1.29.0     # 覆盖 starship 版本（默认钉 v1.28.0 = vendor 版本）
 # ==============================================================================
 set -euo pipefail
 
@@ -24,6 +26,9 @@ export USER HOME
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FILES_DIR="$SCRIPT_DIR/files"
+# 仓库自带资产（见 files/vendor/MANIFEST.md：来源、版本、升级流程）
+VEND_DIR="$FILES_DIR/vendor"
+VEND_STARSHIP_VER="v1.28.0"   # vendor 内 starship 版本，与 MANIFEST.md 同步
 TS="$(date +%Y%m%d-%H%M%S)"
 
 # 让 starship/zsh 工具在当前进程立即可用
@@ -167,7 +172,7 @@ install_starship() {
     return 1
   fi
 
-  local ver="${STARSHIP_VERSION:-latest}" rel_path asset
+  local ver="${STARSHIP_VERSION:-$VEND_STARSHIP_VER}" rel_path asset
   if [ "$ver" = "latest" ]; then
     rel_path="releases/latest/download"
   else
@@ -176,38 +181,53 @@ install_starship() {
   asset="starship-${target}.tar.gz"
 
   local tmp; tmp="$(mktemp -d)"
-  local tgz="$tmp/$asset" sums="$tmp/$asset.sha256"
-  local got=0 p base
-  for p in "${PROXIES[@]}"; do
-    base="${p}https://github.com/starship/starship/${rel_path}"
-    log "尝试下载 starship: ${base}/${asset}"
-    if curl -fsSL --connect-timeout 8 --max-time 180 -o "$tgz" "${base}/${asset}" \
-       && curl -fsSL --connect-timeout 8 --max-time 60 -o "$sums" "${base}/${asset}.sha256"; then
-      got=1; break
+  local tgz="" sums="" expected="" actual="" got=0 p base
+
+  # ----- 本地优先：仓库自带 vendor 资产（仅当目标版本 = vendor 钉扎版本）-----
+  local vend="$VEND_DIR/starship/$asset"
+  if [ "$ver" = "$VEND_STARSHIP_VER" ] && [ -f "$vend" ]; then
+    actual="$(sha256sum "$vend" | awk '{print $1}')"
+    if grep -qF "$actual" "$VEND_DIR/SHA256SUMS" 2>/dev/null; then
+      ok "starship sha256 校验通过: ${actual}（本地 vendor，零下载）"
+      tgz="$vend"
+    else
+      warn "本地 vendor starship 哈希不在 SHA256SUMS 中（疑似损坏），回退网络下载"
     fi
-    rm -f "$tgz" "$sums"
-  done
-  if [ "$got" != 1 ]; then
-    err "starship 下载失败：所有源均不可用（gh-proxy/ghfast/ghproxy.net/直连）"
-    rm -rf "$tmp"
-    return 1
   fi
 
-  # 官方 .sha256 校验（容忍 "hash" 或 "hash  filename" 两种格式）
-  local expected actual
-  expected="$(head -1 "$sums" | awk '{print $1}' | tr -d '\r')"
-  if ! printf '%s' "$expected" | grep -qE '^[0-9a-f]{64}$'; then
-    err "starship 校验和文件格式异常: $(head -c 80 "$sums" 2>/dev/null || true)"
-    rm -rf "$tmp"
-    return 1
+  # ----- 网络回退：直下官方 tarball + 官方 .sha256 校验 -----
+  if [ -z "$tgz" ]; then
+    tgz="$tmp/$asset"; sums="$tmp/$asset.sha256"
+    for p in "${PROXIES[@]}"; do
+      base="${p}https://github.com/starship/starship/${rel_path}"
+      log "尝试下载 starship: ${base}/${asset}"
+      if curl -fsSL --connect-timeout 8 --max-time 180 -o "$tgz" "${base}/${asset}" \
+         && curl -fsSL --connect-timeout 8 --max-time 60 -o "$sums" "${base}/${asset}.sha256"; then
+        got=1; break
+      fi
+      rm -f "$tgz" "$sums"
+    done
+    if [ "$got" != 1 ]; then
+      err "starship 下载失败：所有源均不可用（gh-proxy/ghfast/ghproxy.net/直连）"
+      rm -rf "$tmp"
+      return 1
+    fi
+
+    # 官方 .sha256 校验（容忍 "hash" 或 "hash  filename" 两种格式）
+    expected="$(head -1 "$sums" | awk '{print $1}' | tr -d '\r')"
+    if ! printf '%s' "$expected" | grep -qE '^[0-9a-f]{64}$'; then
+      err "starship 校验和文件格式异常: $(head -c 80 "$sums" 2>/dev/null || true)"
+      rm -rf "$tmp"
+      return 1
+    fi
+    actual="$(sha256sum "$tgz" | awk '{print $1}')"
+    if [ "$expected" != "$actual" ]; then
+      err "starship sha256 校验失败: 期望 ${expected} 实际 ${actual}（拒绝安装）"
+      rm -rf "$tmp"
+      return 1
+    fi
+    ok "starship sha256 校验通过: ${actual}"
   fi
-  actual="$(sha256sum "$tgz" | awk '{print $1}')"
-  if [ "$expected" != "$actual" ]; then
-    err "starship sha256 校验失败: 期望 ${expected} 实际 ${actual}（拒绝安装）"
-    rm -rf "$tmp"
-    return 1
-  fi
-  ok "starship sha256 校验通过: ${actual}"
 
   if ! tar -xzf "$tgz" -C "$tmp" starship || [ ! -f "$tmp/starship" ]; then
     err "starship tarball 解压失败"
@@ -228,7 +248,8 @@ install_starship() {
 # ---------- 4. JetBrainsMonoNL Nerd Font Mono ----------
 # 目标字族只存在于 nerd-fonts 修补产物（JetBrainsMonoNLNerdFontMono-*.ttf），
 # 官方 JetBrains/JetBrainsMono 仓库（未修补）无法替代。
-# 下载策略（按国内实测速度重排）：
+# 下载策略（按优先级）：
+#   Tier 0: 仓库自带 files/vendor/fonts/ 16 字重（本地优先，对 SHA256SUMS 校验，零网络）
 #   Tier A: jsdelivr CDN 直取仓库内单个 TTF（实测 fastly 节点 ~800KB/s，文件小、免解压）
 #   Tier B: 官方 release zip 经 GitHub 代理回退（兜底）
 # 单源超时缩短、总预算封顶；全部失败时明确报错降级（由 main 提示手动安装）。
@@ -255,6 +276,43 @@ install_font() {
   fi
   local start=$SECONDS
   local budget_hit=0
+
+  # ----- Tier 0: 本地 vendor（仓库自带 16 字重，零网络）-----
+  # 逐文件对 SHA256SUMS 验证（完整性），任一缺失/损坏则整体放弃、清场回退网络
+  local vf="$VEND_DIR/fonts" f src actual vend_ok vend_hash_ok
+  vend_ok=1
+  for f in "${FONT_FACES[@]}"; do
+    [ -f "$vf/JetBrainsMonoNLNerdFontMono-${f}.ttf" ] || { vend_ok=0; break; }
+  done
+  if [ "$vend_ok" = 1 ]; then
+    vend_hash_ok=1
+    for f in "${FONT_FACES[@]}"; do
+      src="$vf/JetBrainsMonoNLNerdFontMono-${f}.ttf"
+      actual="$(sha256sum "$src" | awk '{print $1}')"
+      if ! grep -qF "$actual" "$VEND_DIR/SHA256SUMS" 2>/dev/null; then
+        warn "本地 vendor 字体哈希不在 SHA256SUMS 中（${f}，疑似损坏），回退网络下载"
+        vend_hash_ok=0
+        break
+      fi
+      if ! cp -f "$src" "$dest/JetBrainsMonoNLNerdFontMono-${f}.ttf"; then
+        warn "拷贝 vendor 字体失败（${f}），回退网络下载"
+        vend_hash_ok=0
+        break
+      fi
+    done
+    if [ "$vend_hash_ok" = 1 ]; then
+      # 清掉其它字族，保证"只安装 JetBrainsMonoNL Nerd Font Mono"
+      find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
+      fc-cache -f "$dest" >/dev/null 2>&1 || true
+      if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+        ok "字体安装完成（本地 vendor，零下载，$((SECONDS - start))s）→ $dest"
+        return 0
+      fi
+      warn "vendor 字体已拷贝但 fc-list 未识别，回退网络下载"
+    fi
+    # 校验/拷贝中断或 fc-list 不识别：清掉半成品，交给网络路径重下
+    find "$dest" -maxdepth 1 -type f -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
+  fi
 
   # ----- Tier A: jsdelivr CDN 直取仓库内已修补 TTF -----
   local v p url out i f base all_ok
