@@ -23,7 +23,10 @@ set -euo pipefail
 # ---------- set -u 兜底：容器/CI 中 USER、HOME 可能未绑定 ----------
 # （历史缺陷：set_default_shell 引用 $USER 在 CI 中触发 "USER: unbound variable" 中断）
 : "${USER:=$(id -un 2>/dev/null || printf 'root')}"
-: "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6)}"
+# 家目录兜底：Linux getent → macOS dscl（无 getent）→ /root
+: "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6 \
+   || { command -v dscl >/dev/null 2>&1 \
+        && dscl . -read "/Users/$USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}'; })}"
 : "${HOME:=/root}"
 export USER HOME
 
@@ -93,8 +96,12 @@ sha256_of() {
 # ---------- sudo ----------
 # 非 root：优先免密 sudo -n；交互终端可现场输密码；
 # 非交互（或无 sudo）且无法免密 → 优雅 fatal 并提示 sudo $0（失败面用例 X）
+# macOS 例外：全流程**没有系统级步骤**（无 apt/dnf/pacman，且跳过 chsh），
+#   普通用户裸跑不得因「无法免密 sudo」而 fatal —— 只有显式 --user 装到他人
+#   HOME（要写他人目录）时才需要 root。
 SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
+if [ "$(id -u)" -ne 0 ] \
+   && { [ "$(uname -s)" != "Darwin" ] || [ -n "$TARGET_USER" ]; }; then
   if sudo -n true 2>/dev/null; then
     SUDO="sudo -n"
   elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
@@ -249,7 +256,9 @@ install_starship() {
   fi
   asset="starship-${target}.tar.gz"
 
-  local tmp; tmp="$(mktemp -d)"
+  # BSD/macOS 的 mktemp 必须给模板（裸 `mktemp -d` 会 "too few arguments" 直接失败）
+  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/omm-star.XXXXXX")" \
+    || { err "无法创建临时目录（mktemp -d 失败）"; return 1; }
   local tgz="" sums="" expected="" actual="" got=0 p base
 
   # ----- 本地优先：仓库自带 vendor 资产（仅当目标版本 = vendor 钉扎版本）-----
@@ -448,7 +457,8 @@ install_font() {
 
   # ----- Tier B: 官方 release zip 经 GitHub 代理回退 -----
   # JetBrainsMonoNL.zip 在所有版本中均不存在（官方命名如此），只取 JetBrainsMono.zip
-  local tmp; tmp="$(mktemp -d)"
+  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/omm-font.XXXXXX")" \
+    || { err "无法创建临时目录（mktemp -d 失败）"; return 1; }
   for p in "${PROXIES[@]}"; do
     for v in "${NF_VERSIONS[@]}"; do
       if [ $((SECONDS - start)) -ge "$FONT_BUDGET" ]; then

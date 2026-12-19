@@ -52,8 +52,10 @@ cd /home/bin4xin/aiWorkspace/oh-my-mimo-zsh
 
 安装完成后执行 `exec zsh`（或重新登录）生效。
 
-平台差异：macOS 跳过 apt 源与 chsh（默认 shell 即 zsh）；starship 优先 Homebrew、
-字体拷入 `~/Library/Fonts`（绝不清理该目录下已有其它字体）；登录横幅 `motd-notice` 仅 Linux。
+平台差异：macOS 跳过 apt 源与 chsh（默认 shell 即 zsh），**全流程无需 sudo**（无系统级步骤）；
+starship 直下官方 `*-apple-darwin` tarball（不依赖 Homebrew，按 `uname -m` 选 x86_64/arm64，
+x86_64 版 minOS 10.12 → Catalina 可用）、字体拷入 `~/Library/Fonts`（绝不清理该目录下已有其它字体）；
+登录横幅 `motd-notice` 仅 Linux。
 
 ## 安装流程与镜像策略
 
