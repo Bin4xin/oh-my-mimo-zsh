@@ -101,9 +101,20 @@ else
 fi
 
 head_ "步骤 4/5：交互式 zsh 解析 STARSHIP_CONFIG"
-cfg="$(zsh -i -c 'echo "$STARSHIP_CONFIG"' 2>/dev/null | tr -d '\r')"
-echo "    $cfg"
-if [ -f "$cfg" ]; then ok "STARSHIP_CONFIG 指向有效文件"; else bad "STARSHIP_CONFIG 无效：${cfg:-<空>}"; fi
+# 交互式 zsh 的 stdout 会混入用户 zshrc 的 banner / [INF] / ANSI 噪声（真机 Catalina 实测：
+# 干净 zshrc 不会，自定义 zshrc 会），故只取最后一个「以 / 或 ~ 开头」的整行作为路径。
+cfg="$(zsh -i -c 'print -r -- "$STARSHIP_CONFIG"' 2>/dev/null | tr -d '\r' | awk '
+  /^[[:space:]]*[\/~]/ { last = $0 }
+  END { sub(/^[[:space:]]+/, "", last); sub(/[[:space:]]+$/, "", last); print last }')"
+echo "    ${cfg:-<空>}"
+if [ -n "$cfg" ] && [ -f "$cfg" ]; then
+  ok "STARSHIP_CONFIG 指向有效文件"
+  # 让后续 starship 调用与交互式 shell 用同一份配置（用户 zshrc 里 export 的那份）；
+  # 否则 verify 进程内无该变量会退回默认 ~/.config/starship.toml 造成误判。
+  [ -n "${STARSHIP_CONFIG:-}" ] || export STARSHIP_CONFIG="$cfg"
+else
+  bad "STARSHIP_CONFIG 无效：${cfg:-<空>}"
+fi
 
 head_ "步骤 5/5：随机标语脚本"
 if [ -x "$HOME/.config/starship/random-slogan.zsh" ]; then
@@ -161,16 +172,21 @@ fi
 
 head_ "附加 D：zsh history 与 autosuggestions"
 hist_vars="$(zsh -i -c 'printf "HISTFILE=%s\nHISTSIZE=%s\nSAVEHIST=%s\n" "$HISTFILE" "$HISTSIZE" "$SAVEHIST"' 2>/dev/null | tr -d '\r')"
-echo "$hist_vars" | sed 's/^/    /'
-hf="$(echo "$hist_vars" | sed -n 's/^HISTFILE=//p')"
-hs="$(echo "$hist_vars" | sed -n 's/^HISTSIZE=//p')"
-sh_="$(echo "$hist_vars" | sed -n 's/^SAVEHIST=//p')"
-if [ -n "$hf" ] && [ "${hs:-0}" -gt 0 ] && [ "${sh_:-0}" -gt 0 ]; then
-  ok "history 已配置（持久化到 $hf，容量 $hs）"
+# 同样只取最后一次出现（噪声里若碰巧有同名前缀也不会串味），且不把整段噪声打到终端
+hf="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTFILE=//p' | tail -1)"
+hs="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTSIZE=//p' | tail -1)"
+sh_="$(printf '%s\n' "$hist_vars" | sed -n 's/^SAVEHIST=//p' | tail -1)"
+case "$hs"  in ''|*[!0-9]*) hs=0  ;; esac
+case "$sh_" in ''|*[!0-9]*) sh_=0 ;; esac
+echo "    HISTFILE=${hf:-<空>}"
+echo "    HISTSIZE=$hs"
+echo "    SAVEHIST=$sh_"
+if [ -n "$hf" ] && [ "$hs" -gt 0 ] && [ "$sh_" -gt 0 ]; then
+  ok "history 已配置（持久化到 ${hf}，容量 ${hs}）"
 else
   bad "history 未配置（HISTFILE/HISTSIZE/SAVEHIST 为空或 0）"
 fi
-if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' 2>/dev/null; then
+if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' >/dev/null 2>&1; then
   ok "zsh-autosuggestions 已加载"
 else
   bad "zsh-autosuggestions 未加载（Ubuntu: apt install zsh-autosuggestions；macOS: 重开终端由 zshrc 克隆）"

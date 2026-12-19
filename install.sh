@@ -97,11 +97,12 @@ sha256_of() {
 # 非 root：优先免密 sudo -n；交互终端可现场输密码；
 # 非交互（或无 sudo）且无法免密 → 优雅 fatal 并提示 sudo $0（失败面用例 X）
 # macOS 例外：全流程**没有系统级步骤**（无 apt/dnf/pacman，且跳过 chsh），
-#   普通用户裸跑不得因「无法免密 sudo」而 fatal —— 只有显式 --user 装到他人
-#   HOME（要写他人目录）时才需要 root。
+#   普通用户裸跑、以及 --user 指向**自己**时都只写自己家目录，不得因
+#   「无法免密 sudo」而 fatal；只有 --user 指向**他人**（要写他人 HOME）才需要 root。
 SUDO=""
 if [ "$(id -u)" -ne 0 ] \
-   && { [ "$(uname -s)" != "Darwin" ] || [ -n "$TARGET_USER" ]; }; then
+   && { [ "$(uname -s)" != "Darwin" ] \
+        || { [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$(id -un)" ]; }; }; then
   if sudo -n true 2>/dev/null; then
     SUDO="sudo -n"
   elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
@@ -121,9 +122,9 @@ fi
 : "${TARGET_USER:=$USER}"
 TARGET_HOME="$(user_home "$TARGET_USER")"
 [ -n "$TARGET_HOME" ] && [ -d "$TARGET_HOME" ] \
-  || die "目标用户不存在: $TARGET_USER（getent/dscl 无法解析其家目录）"
+  || die "目标用户不存在: ${TARGET_USER}（getent/dscl 无法解析其家目录）"
 if [ "$TARGET_USER" != "$USER" ] || [ "$TARGET_HOME" != "$HOME" ]; then
-  log "目标用户: $TARGET_USER → $TARGET_HOME（执行身份 $(id -un)）"
+  log "目标用户: ${TARGET_USER} → ${TARGET_HOME}（执行身份 $(id -un)）"
   USER="$TARGET_USER"
   HOME="$TARGET_HOME"
   export USER HOME XDG_DATA_HOME="$HOME/.local/share"
@@ -256,7 +257,8 @@ install_starship() {
   fi
   asset="starship-${target}.tar.gz"
 
-  # BSD/macOS 的 mktemp 必须给模板（裸 `mktemp -d` 会 "too few arguments" 直接失败）
+  # 统一带模板：更严格的 mktemp 实现（老 BSD/Solaris 等）要求模板参数；
+  # macOS 10.15 真机实测裸 `mktemp -d` 亦可用，带模板更稳且便于定位残留目录
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/omm-star.XXXXXX")" \
     || { err "无法创建临时目录（mktemp -d 失败）"; return 1; }
   local tgz="" sums="" expected="" actual="" got=0 p base
