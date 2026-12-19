@@ -5,11 +5,33 @@
 # ==============================================================================
 set -uo pipefail
 
+# ---------- --user <name>：以目标用户视角验证 ----------
+# 目标用户经 getent 解析；不存在 → fatal exit 1（失败面用例 Y）
+TARGET_USER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user)   [ $# -ge 2 ] || { echo "--user 需要用户名参数" >&2; exit 2; }; TARGET_USER="$2"; shift 2 ;;
+    --user=*) TARGET_USER="${1#--user=}"; shift ;;
+    *) echo "未知参数: $1" >&2; exit 2 ;;
+  esac
+done
+
 # ---------- set -u 兜底：容器/CI 中 USER、HOME 可能未绑定 ----------
 # （历史缺陷：附加检查 B 引用 $USER 触发 "USER: unbound variable" 中断验证）
 : "${USER:=$(id -un 2>/dev/null || printf 'root')}"
 : "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6)}"
 : "${HOME:=/root}"
+if [ -n "$TARGET_USER" ]; then
+  pw="$(getent passwd "$TARGET_USER" 2>/dev/null || true)"
+  if [ -z "$pw" ]; then
+    printf '\033[1;31m  ✘\033[0m 目标用户不存在: %s（getent 无法解析）\n' "$TARGET_USER" >&2
+    exit 1
+  fi
+  USER="$TARGET_USER"
+  HOME="$(printf '%s' "$pw" | cut -d: -f6)"
+  # root 验证非 root 目标时，fontconfig 的 xdg 目录按目标用户解析
+  export XDG_DATA_HOME="$HOME/.local/share"
+fi
 export USER HOME
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -68,17 +90,20 @@ fi
 
 # ---------------- 附加检查 ----------------
 head_ "附加 A：starship 配置可解析"
-if starship print-config >/dev/null 2>/tmp/omm-verify-err.txt; then
+# 每次运行独立临时文件：固定 /tmp 路径会与其它用户/root 的残留撞车（属主不同写不进）
+verify_err="$(mktemp /tmp/omm-verify-err.XXXXXX 2>/dev/null || printf '/tmp/omm-verify-err.%s' "$$")"
+if starship print-config >/dev/null 2>"$verify_err"; then
   ok "starship print-config 退出码 0"
 else
   bad "starship print-config 解析失败"
 fi
-if [ -s /tmp/omm-verify-err.txt ]; then
-  echo "    stderr:"; sed 's/^/      /' /tmp/omm-verify-err.txt
+if [ -s "$verify_err" ]; then
+  echo "    stderr:"; sed 's/^/      /' "$verify_err"
   bad "解析过程有 stderr 输出"
 else
   ok "解析过程无 WARN/ERROR"
 fi
+rm -f "$verify_err"
 
 head_ "附加 B：默认 shell"
 cur="$(getent passwd "$USER" 2>/dev/null | cut -d: -f7)"

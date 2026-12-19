@@ -8,6 +8,9 @@
 #
 #  用法:
 #     ./install.sh                 # 完整安装（默认）
+#     ./install.sh --user <name>   # 用户级组件装到 <name> 家目录（getent 解析；
+#                                  #   目标 = --user > SUDO_USER > 执行身份；
+#                                  #   非 root 直接跑时系统级步骤自动 sudo 重入）
 #     ./install.sh --no-verify     # 安装后不跑验证
 #     ./install.sh --keep-zshrc    # 不覆盖已有 ~/.zshrc（改为追加）
 #     ./install.sh --no-shell      # 不改默认 shell
@@ -45,13 +48,17 @@ NF_VERSIONS=("v3.5.1" "v3.2.1" "v3.0.2" "v2.3.3")
 RUN_VERIFY=1
 KEEP_ZSHRC=0
 CHANGE_SHELL=1
-for arg in "$@"; do
-  case "$arg" in
-    --no-verify)  RUN_VERIFY=0 ;;
-    --keep-zshrc) KEEP_ZSHRC=1 ;;
-    --no-shell)   CHANGE_SHELL=0 ;;
-    -h|--help)    sed -n '2,14p' "$0"; exit 0 ;;
-    *) echo "未知参数: $arg" >&2; exit 2 ;;
+TARGET_USER=""
+ORIG_ARGS="$*"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user)       [ $# -ge 2 ] || { echo "--user 需要用户名参数" >&2; exit 2; }; TARGET_USER="$2"; shift 2 ;;
+    --user=*)     TARGET_USER="${1#--user=}"; shift ;;
+    --no-verify)  RUN_VERIFY=0; shift ;;
+    --keep-zshrc) KEEP_ZSHRC=1; shift ;;
+    --no-shell)   CHANGE_SHELL=0; shift ;;
+    -h|--help)    sed -n '2,16p' "$0"; exit 0 ;;
+    *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -63,13 +70,36 @@ err()  { printf '\033[1;31m  ✘\033[0m %s\n' "$*"; }
 die()  { err "$*"; exit 1; }
 
 # ---------- sudo ----------
+# 非 root：优先免密 sudo -n；交互终端可现场输密码；
+# 非交互（或无 sudo）且无法免密 → 优雅 fatal 并提示 sudo $0（失败面用例 X）
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
   if sudo -n true 2>/dev/null; then
     SUDO="sudo -n"
+  elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
+    SUDO="sudo"   # 交互终端：sudo 可现场提示输密码
   else
-    SUDO="sudo"   # 可能需要交互输密码；无 root 时相关步骤会失败并跳过
+    die "需要 root 权限但当前无法免密 sudo：请改用 sudo $0${ORIG_ARGS:+ $ORIG_ARGS}（或配置 NOPASSWD）"
   fi
+fi
+
+# ---------- 目标用户解析（--user > SUDO_USER > 执行身份，getent 校验） ----------
+# 执行身份与目标解耦：root/sudo 跑时用户级组件装进目标用户家目录；
+# 非 root 直接跑时目标 = 自己（系统级步骤已由上面的 $SUDO 前缀逐条重入）。
+if [ -z "$TARGET_USER" ] && [ "$(id -u)" -eq 0 ] \
+   && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  TARGET_USER="$SUDO_USER"
+fi
+: "${TARGET_USER:=$USER}"
+# pipefail 注意：getent 找不到用户返回 2，必须 || true 兜住，否则 errexit 静默退出
+TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
+[ -n "$TARGET_HOME" ] || die "目标用户不存在: $TARGET_USER（getent 无法解析）"
+if [ "$TARGET_USER" != "$USER" ] || [ "$TARGET_HOME" != "$HOME" ]; then
+  log "目标用户: $TARGET_USER → $TARGET_HOME（执行身份 $(id -un)）"
+  USER="$TARGET_USER"
+  HOME="$TARGET_HOME"
+  export USER HOME XDG_DATA_HOME="$HOME/.local/share"
+  export PATH="$HOME/.local/bin:$PATH"   # 目标用户的 starship 优先于任何残留
 fi
 need_root() {
   if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
@@ -471,6 +501,22 @@ set_default_shell() {
   fi
 }
 
+# ---------- 目标用户属主校正 ----------
+# root 装机到非 root 目标时，用户级文件（含 zsh/starship 运行期生成的
+# .zcompdump / .zsh_history / 字体缓存）不能留 root 属主。
+fix_target_owner() {
+  [ "$(id -u)" -eq 0 ] || return 0
+  [ "$TARGET_USER" != "root" ] || return 0
+  local g p
+  g="$(id -gn "$TARGET_USER")" || return 0
+  for p in "$HOME/.local" "$HOME/.config" "$HOME/.zsh" \
+           "$HOME/.zshrc" "$HOME"/.zshrc.bak.* "$HOME/.zsh_history" \
+           "$HOME"/.zcompdump* "$HOME/.cache"; do
+    [ -e "$p" ] || continue
+    chown -R "$TARGET_USER:$g" "$p" 2>/dev/null || true
+  done
+}
+
 # ---------- main ----------
 main() {
   detect_platform
@@ -495,8 +541,10 @@ main() {
 
   if [ "$RUN_VERIFY" = 1 ] && [ -x "$SCRIPT_DIR/verify.sh" ]; then
     echo
-    "$SCRIPT_DIR/verify.sh"
+    "$SCRIPT_DIR/verify.sh" --user "$USER"
   fi
+  # 验证期 zsh/starship 可能以执行身份生成 .zcompdump/.zsh_history，最后统一校正
+  fix_target_owner
   echo
   log "完成。重新登录或执行 exec zsh 生效。"
 }
