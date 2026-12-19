@@ -69,6 +69,27 @@ warn() { printf '\033[1;33m  !\033[0m %s\n' "$*"; }
 err()  { printf '\033[1;31m  ✘\033[0m %s\n' "$*"; }
 die()  { err "$*"; exit 1; }
 
+# 家目录解析：Linux 用 getent，macOS 无 getent 改用 dscl，最后 ~ 兜底
+# （pipefail 注意：任何一环未命中都必须 || true，否则 errexit 静默退出）
+user_home() {
+  if command -v getent >/dev/null 2>&1; then
+    getent passwd "$1" 2>/dev/null | cut -d: -f6 || true
+  elif command -v dscl >/dev/null 2>&1; then
+    dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true
+  else
+    eval "printf '%s\n' ~$1" 2>/dev/null || true
+  fi
+}
+
+# sha256：macOS 只有 shasum，没有 sha256sum
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
 # ---------- sudo ----------
 # 非 root：优先免密 sudo -n；交互终端可现场输密码；
 # 非交互（或无 sudo）且无法免密 → 优雅 fatal 并提示 sudo $0（失败面用例 X）
@@ -91,9 +112,9 @@ if [ -z "$TARGET_USER" ] && [ "$(id -u)" -eq 0 ] \
   TARGET_USER="$SUDO_USER"
 fi
 : "${TARGET_USER:=$USER}"
-# pipefail 注意：getent 找不到用户返回 2，必须 || true 兜住，否则 errexit 静默退出
-TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
-[ -n "$TARGET_HOME" ] || die "目标用户不存在: $TARGET_USER（getent 无法解析）"
+TARGET_HOME="$(user_home "$TARGET_USER")"
+[ -n "$TARGET_HOME" ] && [ -d "$TARGET_HOME" ] \
+  || die "目标用户不存在: $TARGET_USER（getent/dscl 无法解析其家目录）"
 if [ "$TARGET_USER" != "$USER" ] || [ "$TARGET_HOME" != "$HOME" ]; then
   log "目标用户: $TARGET_USER → $TARGET_HOME（执行身份 $(id -un)）"
   USER="$TARGET_USER"
@@ -120,7 +141,10 @@ detect_platform() {
       elif command -v pacman  >/dev/null 2>&1; then PKG="pacman"
       fi
       ;;
-    Darwin) PLATFORM="macos" ;;
+    Darwin)
+      PLATFORM="macos"
+      command -v brew >/dev/null 2>&1 && PKG="brew"
+      ;;
   esac
   log "平台探测: $(uname -sr) → 分支=${PLATFORM} 包管理器=${PKG}"
 }
@@ -163,6 +187,21 @@ install_deps() {
       ;;
     dnf)    $SUDO dnf install -y zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(dnf)" ;;
     pacman) $SUDO pacman -S --noconfirm zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(pacman)" ;;
+    brew)
+      # macOS：zsh 系统自带；starship/字体由各自步骤处理（brew 或 vendor/网络）
+      if command -v zsh >/dev/null 2>&1; then
+        ok "zsh 已存在（macOS 自带）：$(zsh --version 2>/dev/null | head -1)"
+      elif brew install zsh; then
+        ok "zsh 已通过 Homebrew 安装"
+      else
+        return 1
+      fi
+      command -v git >/dev/null 2>&1 \
+        || warn "git 缺失（zsh 插件克隆需要）：请执行 xcode-select --install"
+      ;;
+    none)
+      warn "未检测到 Homebrew：zsh 用 macOS 自带版本，starship 走网络、字体走 vendor"
+      ;;
     *)      warn "未识别的包管理器，仅安装 curl/unzip（若缺失）" ;;
   esac
 }
@@ -216,7 +255,7 @@ install_starship() {
   # ----- 本地优先：仓库自带 vendor 资产（仅当目标版本 = vendor 钉扎版本）-----
   local vend="$VEND_DIR/starship/$asset"
   if [ "$ver" = "$VEND_STARSHIP_VER" ] && [ -f "$vend" ]; then
-    actual="$(sha256sum "$vend" | awk '{print $1}')"
+    actual="$(sha256_of "$vend" | awk '{print $1}')"
     if grep -qF "$actual" "$VEND_DIR/SHA256SUMS" 2>/dev/null; then
       ok "starship sha256 校验通过: ${actual}（本地 vendor，零下载）"
       tgz="$vend"
@@ -250,7 +289,7 @@ install_starship() {
       rm -rf "$tmp"
       return 1
     fi
-    actual="$(sha256sum "$tgz" | awk '{print $1}')"
+    actual="$(sha256_of "$tgz" | awk '{print $1}')"
     if [ "$expected" != "$actual" ]; then
       err "starship sha256 校验失败: 期望 ${expected} 实际 ${actual}（拒绝安装）"
       rm -rf "$tmp"
@@ -295,12 +334,38 @@ is_ttf() {
   case "$m" in 00010000|4f54544f|74727565) return 0 ;; *) return 1 ;; esac
 }
 
+# 字体已装判定 / fontconfig 刷新 / 它字族清场 —— macOS 与 Linux 行为不同
+font_installed() { # $1 = 字体目录
+  if [ "$PLATFORM" = "macos" ]; then
+    # macOS 无 fontconfig：以目录内目标字族 TTF 文件为准（拷贝进 ~/Library/Fonts 即被系统识别）
+    ls "$1"/JetBrainsMonoNLNerdFontMono-*.ttf >/dev/null 2>&1
+  else
+    command -v fc-list >/dev/null 2>&1 \
+      && [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]
+  fi
+}
+
+font_refresh() { # $1 = 字体目录
+  [ "$PLATFORM" = "macos" ] && return 0
+  fc-cache -f "$1" >/dev/null 2>&1 || true
+}
+
+font_drop_others() { # $1 = 字体目录
+  # ~/Library/Fonts 是用户共享字体目录：macOS 上绝不能清掉用户已有的其它字体
+  [ "$PLATFORM" = "macos" ] && return 0
+  find "$1" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
+}
+
 install_font() {
-  local dest="$HOME/.local/share/fonts/JetBrainsMonoNL"
+  local dest
+  if [ "$PLATFORM" = "macos" ]; then
+    dest="$HOME/Library/Fonts"
+  else
+    dest="$HOME/.local/share/fonts/JetBrainsMonoNL"
+  fi
   mkdir -p "$dest"
   # 幂等：目标字族已就位则跳过下载
-  if command -v fc-list >/dev/null 2>&1 \
-     && [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+  if font_installed "$dest"; then
     ok "字体已存在（JetBrainsMonoNL Nerd Font Mono），跳过下载"
     return 0
   fi
@@ -318,7 +383,7 @@ install_font() {
     vend_hash_ok=1
     for f in "${FONT_FACES[@]}"; do
       src="$vf/JetBrainsMonoNLNerdFontMono-${f}.ttf"
-      actual="$(sha256sum "$src" | awk '{print $1}')"
+      actual="$(sha256_of "$src" | awk '{print $1}')"
       if ! grep -qF "$actual" "$VEND_DIR/SHA256SUMS" 2>/dev/null; then
         warn "本地 vendor 字体哈希不在 SHA256SUMS 中（${f}，疑似损坏），回退网络下载"
         vend_hash_ok=0
@@ -332,15 +397,15 @@ install_font() {
     done
     if [ "$vend_hash_ok" = 1 ]; then
       # 清掉其它字族，保证"只安装 JetBrainsMonoNL Nerd Font Mono"
-      find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
-      fc-cache -f "$dest" >/dev/null 2>&1 || true
-      if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+      font_drop_others "$dest"
+      font_refresh "$dest"
+      if font_installed "$dest"; then
         ok "字体安装完成（本地 vendor，零下载，$((SECONDS - start))s）→ $dest"
         return 0
       fi
-      warn "vendor 字体已拷贝但 fc-list 未识别，回退网络下载"
+      warn "vendor 字体已拷贝但系统未识别，回退网络下载"
     fi
-    # 校验/拷贝中断或 fc-list 不识别：清掉半成品，交给网络路径重下
+    # 校验/拷贝中断或未识别：清掉半成品，交给网络路径重下
     find "$dest" -maxdepth 1 -type f -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
   fi
 
@@ -368,13 +433,13 @@ install_font() {
         mv -f "$out.tmp" "$out"
       done
       if [ "$all_ok" = 1 ]; then
-        find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
-        fc-cache -f "$dest" >/dev/null 2>&1 || true
-        if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+        font_drop_others "$dest"
+        font_refresh "$dest"
+        if font_installed "$dest"; then
           ok "字体安装完成（${v} / jsdelivr，耗时 $((SECONDS - start))s）→ $dest"
           return 0
         fi
-        warn "jsdelivr 字体已下载但 fc-list 未识别，继续回退"
+        warn "jsdelivr 字体已下载但系统未识别，继续回退"
       fi
       [ "$budget_hit" = 1 ] && break
     done
@@ -398,21 +463,21 @@ install_font() {
         # 只取目标字族（NL=无连字, Mono=等宽）
         unzip -o -j "$out" 'JetBrainsMonoNLNerdFontMono-*.ttf' -d "$dest" >/dev/null || true
         # 清掉同包内其它字族，保证"只安装 JetBrainsMonoNL Nerd Font Mono"
-        find "$dest" -maxdepth 1 -type f -name '*.ttf' ! -name 'JetBrainsMonoNLNerdFontMono-*.ttf' -delete
-        fc-cache -f "$dest" >/dev/null 2>&1 || true
-        if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+        font_drop_others "$dest"
+        font_refresh "$dest"
+        if font_installed "$dest"; then
           rm -rf "$tmp"
           ok "字体安装完成（${v} / ${p:-直连}，耗时 $((SECONDS - start))s）→ $dest"
           return 0
         fi
-        warn "zip 已下载但 fc-list 未识别，继续回退"
+        warn "zip 已下载但系统未识别，继续回退"
       fi
       rm -f "$out"
     done
   done
   rm -rf "$tmp"
-  # 部分字族已装上（如预算中断于半途）：fc-list 可识别即视为可用，但明确提示
-  if [ "$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)" -ge 1 ]; then
+  # 部分字族已装上（如预算中断于半途）：系统可识别即视为可用，但明确提示
+  if font_installed "$dest"; then
     warn "字体仅部分下载成功（耗时 $((SECONDS - start))s），已装字族可满足提示符渲染，其余字重可稍后补装"
     return 0
   fi
@@ -490,6 +555,11 @@ install_config() {
 
 # ---------- 7. 默认 shell ----------
 set_default_shell() {
+  if [ "$PLATFORM" = "macos" ]; then
+    # macOS 自 10.15 起默认 shell 即 zsh，无需 chsh（chsh 还会触发 PAM/密码交互）
+    log "macOS 默认 shell 已是 zsh，跳过 chsh"
+    return 0
+  fi
   local sh; sh="$(command -v zsh)"
   need_root "切换默认 shell" || return 1
   if chsh -s "$sh" "$USER" >/dev/null 2>&1; then
@@ -522,17 +592,13 @@ main() {
   detect_platform
   case "$PLATFORM" in
     linux) ;;
-    macos) warn "当前为 macOS 分支：跳过 apt/字体手动安装逻辑，仅配置 starship 与配置目录" ;;
+    macos) log "macOS 分支：跳过 apt 源/依赖与 chsh，starship/字体/配置全量安装" ;;
     *)     die "不支持的平台：$(uname -s)" ;;
   esac
 
   install_deps  || warn "依赖安装未完全成功，继续"
   install_starship || die "starship 安装失败：下载或 sha256 校验未通过，终止安装（不再继续）"
-  if [ "$PLATFORM" = "linux" ]; then
-    install_font || warn "字体安装未成功：提示符图标可能显示为方块，可稍后手动安装 JetBrainsMonoNL Nerd Font Mono"
-  else
-    warn "非 Linux 平台：字体需手动安装"
-  fi
+  install_font || warn "字体安装未成功：提示符图标可能显示为方块，可稍后手动安装 JetBrainsMonoNL Nerd Font Mono"
   install_plugins || warn "zsh 插件安装未成功，继续"
   install_config
   if [ "$CHANGE_SHELL" = 1 ]; then

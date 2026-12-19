@@ -18,17 +18,41 @@ done
 
 # ---------- set -u 兜底：容器/CI 中 USER、HOME 可能未绑定 ----------
 # （历史缺陷：附加检查 B 引用 $USER 触发 "USER: unbound variable" 中断验证）
+# 家目录/默认 shell 解析：Linux 用 getent，macOS 无 getent 改用 dscl
+user_home() {
+  if command -v getent >/dev/null 2>&1; then
+    getent passwd "$1" 2>/dev/null | cut -d: -f6 || true
+  elif command -v dscl >/dev/null 2>&1; then
+    dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true
+  else
+    eval "printf '%s\n' ~$1" 2>/dev/null || true
+  fi
+}
+user_shell() {
+  if command -v getent >/dev/null 2>&1; then
+    getent passwd "$1" 2>/dev/null | cut -d: -f7 || true
+  elif command -v dscl >/dev/null 2>&1; then
+    dscl . -read "/Users/$1" UserShell 2>/dev/null | awk '{print $2}' || true
+  else
+    printf '%s' "${SHELL:-}"
+  fi
+}
+case "$(uname -s)" in
+  Darwin) PLATFORM="macos" ;;
+  *)      PLATFORM="linux" ;;
+esac
+
 : "${USER:=$(id -un 2>/dev/null || printf 'root')}"
-: "${HOME:=$(getent passwd "$USER" 2>/dev/null | cut -d: -f6)}"
+: "${HOME:=$(user_home "$USER")}"
 : "${HOME:=/root}"
 if [ -n "$TARGET_USER" ]; then
-  pw="$(getent passwd "$TARGET_USER" 2>/dev/null || true)"
-  if [ -z "$pw" ]; then
-    printf '\033[1;31m  ✘\033[0m 目标用户不存在: %s（getent 无法解析）\n' "$TARGET_USER" >&2
+  th="$(user_home "$TARGET_USER")"
+  if [ -z "$th" ] || [ ! -d "$th" ]; then
+    printf '\033[1;31m  ✘\033[0m 目标用户不存在: %s（getent/dscl 无法解析其家目录）\n' "$TARGET_USER" >&2
     exit 1
   fi
   USER="$TARGET_USER"
-  HOME="$(printf '%s' "$pw" | cut -d: -f6)"
+  HOME="$th"
   # root 验证非 root 目标时，fontconfig 的 xdg 目录按目标用户解析
   export XDG_DATA_HOME="$HOME/.local/share"
 fi
@@ -62,7 +86,12 @@ else
 fi
 
 head_ "步骤 3/5：JetBrainsMonoNL Nerd Font Mono 字族"
-if command -v fc-list >/dev/null 2>&1; then
+if [ "$PLATFORM" = "macos" ]; then
+  # macOS 无 fontconfig：以 ~/Library/Fonts 内目标字族文件为准
+  faces="$(ls "$HOME/Library/Fonts"/JetBrainsMonoNLNerdFontMono-*.ttf 2>/dev/null | wc -l | tr -d ' ')"
+  echo "    ~/Library/Fonts: ${faces} 个目标字重"
+  if [ "${faces:-0}" -ge 1 ]; then ok "目标字族已安装（$faces 个字面）"; else bad "未找到 JetBrainsMonoNL Nerd Font Mono（~/Library/Fonts）"; fi
+elif command -v fc-list >/dev/null 2>&1; then
   faces="$(fc-list | grep -c 'JetBrainsMonoNL Nerd Font Mono' || true)"
   echo "    fc-match: $(fc-match 'JetBrainsMonoNL Nerd Font Mono' 2>/dev/null)"
   echo "    faces   : $faces"
@@ -106,17 +135,23 @@ fi
 rm -f "$verify_err"
 
 head_ "附加 B：默认 shell"
-cur="$(getent passwd "$USER" 2>/dev/null | cut -d: -f7)"
+cur="$(user_shell "$USER")"
 echo "    $USER -> $cur"
 case "$cur" in */zsh) ok "默认 shell 已是 zsh" ;; *) bad "默认 shell 不是 zsh：$cur" ;; esac
 
 head_ "附加 C：提示符渲染（去掉 ANSI）"
-prompt="$(cd "$HOME" && starship prompt 2>/dev/null | python3 -c '
+raw_prompt="$(cd "$HOME" && starship prompt 2>/dev/null)"
+if command -v python3 >/dev/null 2>&1; then
+  prompt="$(printf '%s' "$raw_prompt" | python3 -c '
 import sys,re
 d=sys.stdin.buffer.read().decode("utf-8","replace")
 d=re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",d)
 print("\n".join(l for l in d.splitlines() if l.strip()))
 ' 2>/dev/null)"
+else
+  # macOS 未装 CLT 时没有 python3；ANSI 序列不影响下面的子串 grep，直接用原始输出
+  prompt="$raw_prompt"
+fi
 echo "$prompt" | sed 's/^/    /'
 if echo "$prompt" | grep -q '❯❯❯'; then
   ok "提示符渲染成功（字符模块 [❯❯❯] 存在）"
@@ -138,7 +173,7 @@ fi
 if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' 2>/dev/null; then
   ok "zsh-autosuggestions 已加载"
 else
-  bad "zsh-autosuggestions 未加载（apt install zsh-autosuggestions 后重开终端）"
+  bad "zsh-autosuggestions 未加载（Ubuntu: apt install zsh-autosuggestions；macOS: 重开终端由 zshrc 克隆）"
 fi
 
 echo

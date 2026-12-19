@@ -6,8 +6,8 @@ zsh + [starship](https://starship.rs) + **JetBrainsMonoNL Nerd Font Mono** 的�
 
 ```
 .
-├── install.sh          # Linux 一键安装（非交互，全程无 y/N 提问）
-├── verify.sh           # Linux 5 步核心验证 + 4 项附加检查
+├── install.sh          # Linux/macOS 一键安装（非交互，全程无 y/N 提问）
+├── verify.sh           # Linux/macOS 5 步核心验证 + 4 项附加检查
 ├── install.ps1         # Windows 一键安装（PowerShell 5.1+ / 7.x）
 ├── verify.ps1          # Windows 验证（5 步核心 + 附加检查）
 ├── PROMPT.md           # 可复用提示词（下次直接粘贴 / 调用）
@@ -37,7 +37,7 @@ zsh + [starship](https://starship.rs) + **JetBrainsMonoNL Nerd Font Mono** 的�
 
 ```bash
 cd /home/bin4xin/aiWorkspace/oh-my-mimo-zsh
-./install.sh          # 安装
+./install.sh          # 安装（Ubuntu / macOS 均可，普通用户裸跑即可）
 ./verify.sh           # 验证（可反复执行）
 ```
 
@@ -45,11 +45,15 @@ cd /home/bin4xin/aiWorkspace/oh-my-mimo-zsh
 
 | 参数 | 作用 |
 |---|---|
+| `--user <name>` | 用户级组件装到 `<name>` 家目录（Linux 用 getent、macOS 用 dscl 解析）；目标 = `--user` > `SUDO_USER` > 执行身份 |
 | `--no-verify` | 安装后不自动跑验证 |
 | `--keep-zshrc` | 保留原有 `~/.zshrc` 内容，只在末尾追加（默认会备份并覆盖） |
 | `--no-shell` | 不改默认 shell |
 
 安装完成后执行 `exec zsh`（或重新登录）生效。
+
+平台差异：macOS 跳过 apt 源与 chsh（默认 shell 即 zsh）；starship 优先 Homebrew、
+字体拷入 `~/Library/Fonts`（绝不清理该目录下已有其它字体）；登录横幅 `motd-notice` 仅 Linux。
 
 ## 安装流程与镜像策略
 
