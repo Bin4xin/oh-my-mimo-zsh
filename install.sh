@@ -158,9 +158,26 @@ detect_platform() {
 }
 
 # ---------- 1. apt 源 → 清华 TUNA ----------
+# 事故记录（docs/error-ubuntu.md）：旧 sed 的替换串写成 "\1${mirror}"，而 mirror
+# 自带 scheme，落盘就成了 `deb https://https://mirrors.tuna…/ubuntu/`，索引全取
+# 失败；且 apt-get update 对「仓库失败但有旧索引」只警告、退出码仍为 0，回滚分支
+# 没触发，安装一路带病继续 → verify FAIL=6。三道闸根治：
+#   ① 写盘复检：残留双 scheme 即判写坏（同时 sed 已改为不重复 scheme、可自愈坏行）；
+#   ② update 判据：退出码 + 输出中「指向本 mirror 主机的取失败行」（退出码会假阴性）；
+#   ③ 索引可用性：zsh 必须有安装候选；任一不过 → 回滚备份 → 重验，仍不可用则失败。
+apt_zsh_candidate_ok() {
+  # apt-cache policy 的 Candidate 行为具体版本号才算可用；(none) = 索引没取到。
+  # 不走管道：grep -q 提前退出会让 apt-cache 吃 SIGPIPE，set -o pipefail 下
+  # 管道整体变 141，把「可用」误判成「不可用」（容器实测）；直接用 bash 正则匹配。
+  local pol
+  pol="$(apt-cache policy zsh 2>/dev/null)" || return 1
+  [[ "$pol" =~ Candidate:[[:space:]]+[0-9] ]]
+}
+
 setup_apt_mirror() {
   local mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"
-  local backed=()
+  local backed=() pair reason=""
+
   if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
     local b="/etc/apt/sources.list.d/ubuntu.sources.bak.${TS}"
     $SUDO cp /etc/apt/sources.list.d/ubuntu.sources "$b" && backed+=("$b:/etc/apt/sources.list.d/ubuntu.sources")
@@ -169,32 +186,83 @@ setup_apt_mirror() {
   if [ -f /etc/apt/sources.list ]; then
     local b="/etc/apt/sources.list.bak.${TS}"
     $SUDO cp /etc/apt/sources.list "$b" && backed+=("$b:/etc/apt/sources.list")
-    $SUDO sed -i -E "s|(https?://)[^[:space:]]*/ubuntu/?|\1${mirror}|g" /etc/apt/sources.list
+    # 整段 URL 一次吃掉：可选的重复 scheme 组用于自愈 `https://https://…` 坏行；
+    # 只认「主机名/ubuntu」边界（PPA 的 /owner/ppa/ubuntu、ubuntu-ports 不匹配，
+    # 保持原样）；\2 = 行尾空白，原样保留。分隔符用 # —— 模式内有 | 且 mirror 含 /
+    $SUDO sed -i -E "s#https?://([[:alpha:]][[:alnum:]+.-]*://)?[^/[:space:]]+/ubuntu/?([[:space:]]|\$)#${mirror}\\2#g" /etc/apt/sources.list
   fi
-  if $SUDO apt-get update -y; then
+
+  # ── 校验 ①：写盘复检，残留双 scheme 即判写坏（防正则回归）──
+  # 逐个存在的文件查：一次 grep 传两个路径时，缺的那个会把退出码顶成 2 掩盖真匹配
+  local sf
+  for sf in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+    [ -f "$sf" ] || continue
+    if grep -qE '://[[:alpha:]][[:alnum:]+.-]*://' "$sf" 2>/dev/null; then
+      reason="写入后残留重复 scheme（https://https://…）"
+      break
+    fi
+  done
+
+  # ── 校验 ②：update 三道判据 —— 退出码 / 输出中的取失败行 / 索引可用性 ──
+  # 真机坑（容器实测）：镜像不可达但本地有旧索引时，apt-get update 只打
+  # "Some index files failed… old ones used instead" 且退出码为 0，只看退出码
+  # 会漏判；只扫输出又会被无关仓库的既有故障误伤，故按「失败行是否指向 TUNA」收口。
+  if [ -z "$reason" ]; then
+    local up_rc=0 up_tmp mirror_host="${mirror#*://}"
+    mirror_host="${mirror_host%%/*}"   # 从 mirror 提取主机名（不写死，便于测试与换镜像）
+    up_tmp="$(mktemp)"
+    # tee 保留实时输出；pipefail 下管道退出码即 apt 的退出码，tee 不会吃掉它
+    $SUDO apt-get update -y 2>&1 | tee "$up_tmp" || up_rc=$?
+    if [ "$up_rc" -ne 0 ]; then
+      reason="apt-get update 退出码非 0"
+    elif awk -v mh="$mirror_host" '/^(Err:|E:)/ || /Failed to fetch/ {
+                if (index($0, mh)) bad=1
+              } END { exit !bad }' "$up_tmp"; then
+      reason="${mirror_host} 取失败（见上方 Err/W 行）"
+    fi
+    rm -f "$up_tmp"
+  fi
+  if [ -z "$reason" ] && ! apt_zsh_candidate_ok; then
+    reason="索引未取到（zsh 无安装候选）"
+  fi
+  if [ -z "$reason" ]; then
     ok "apt 源已切换到 TUNA: ${mirror}"
-  else
-    warn "TUNA 源更新失败，回滚原始源后重试"
-    local pair
+    return 0
+  fi
+
+  # ── 回滚：恢复改前备份 → 再 update → 再校验，全过才算回滚成功 ──
+  if [ "${#backed[@]}" -gt 0 ]; then
+    warn "TUNA 源不可用（${reason}），回滚原始源后重试"
     for pair in "${backed[@]}"; do
       $SUDO cp "${pair%%:*}" "${pair##*:}"
     done
-    $SUDO apt-get update -y || { err "apt-get update 失败"; return 1; }
+    $SUDO apt-get update -y || { err "回滚后 apt-get update 仍失败"; return 1; }
+    apt_zsh_candidate_ok || { err "回滚后 zsh 仍无安装候选：本机 apt 源不可用"; return 1; }
     warn "已回滚到原始 apt 源"
+    return 0
   fi
+  err "apt 源校验失败且无备份可回滚：${reason}"
+  return 1
 }
 
 # ---------- 2. 依赖 ----------
+# 关键依赖（zsh）装不上时必须让上层感知：历史缺陷是 apt 分支只 `&& ok`，
+# 失败被吞、install 继续跑到 verify 才爆 6 个 FAIL（docs/error-ubuntu.md）
 install_deps() {
+  local rc=0
   case "$PKG" in
     apt)
       setup_apt_mirror || return 1
-      DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
-        zsh git curl unzip fontconfig python3 ca-certificates >/dev/null \
-        && ok "已安装: zsh git curl unzip fontconfig python3 ca-certificates"
+      if DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
+        zsh git curl unzip fontconfig python3 ca-certificates >/dev/null; then
+        ok "已安装: zsh git curl unzip fontconfig python3 ca-certificates"
+      else
+        warn "apt-get install 部分包失败（见上方 apt 输出）"
+        rc=1
+      fi
       ;;
-    dnf)    $SUDO dnf install -y zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(dnf)" ;;
-    pacman) $SUDO pacman -S --noconfirm zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(pacman)" ;;
+    dnf)    $SUDO dnf install -y zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(dnf)" || rc=1 ;;
+    pacman) $SUDO pacman -S --noconfirm zsh git curl unzip fontconfig python3 ca-certificates >/dev/null && ok "已安装依赖(pacman)" || rc=1 ;;
     brew)
       # macOS：zsh 系统自带；starship/字体由各自步骤处理（brew 或 vendor/网络）
       if command -v zsh >/dev/null 2>&1; then
@@ -202,7 +270,7 @@ install_deps() {
       elif brew install zsh; then
         ok "zsh 已通过 Homebrew 安装"
       else
-        return 1
+        rc=1
       fi
       command -v git >/dev/null 2>&1 \
         || warn "git 缺失（zsh 插件克隆需要）：请执行 xcode-select --install"
@@ -212,6 +280,12 @@ install_deps() {
       ;;
     *)      warn "未识别的包管理器，仅安装 curl/unzip（若缺失）" ;;
   esac
+  # 硬门禁：zsh 是整条链路的前提，缺失时绝不能“继续”
+  if ! command -v zsh >/dev/null 2>&1; then
+    err "关键依赖 zsh 未安装成功（包管理器=${PKG}）"
+    return 1
+  fi
+  return "$rc"
 }
 
 # ---------- 3. starship ----------
@@ -530,7 +604,7 @@ install_plugins() {
     fi
     rm -rf "$dest"
   done
-  warn "zsh-autosuggestions 安装失败（zshrc 里做了存在性判断，不影响其它功能）"
+  warn "zsh-autosuggestions 未装上（apt 与 git 克隆均失败；zshrc 有存在性判断，不影响其它功能）"
   return 1
 }
 
@@ -572,7 +646,12 @@ set_default_shell() {
     log "macOS 默认 shell 已是 zsh，跳过 chsh"
     return 0
   fi
-  local sh; sh="$(command -v zsh)"
+  local sh; sh="$(command -v zsh || true)"
+  # 空壳防护：zsh 缺失时 chsh -s "" 会被静默接受，落出「已切换为  (sudo chsh)」的假成功
+  if [ -z "$sh" ]; then
+    warn "zsh 不在 PATH，跳过默认 shell 切换（先解决依赖安装）"
+    return 1
+  fi
   need_root "切换默认 shell" || return 1
   if chsh -s "$sh" "$USER" >/dev/null 2>&1; then
     ok "默认 shell 已切换为 $sh (chsh)"
@@ -608,10 +687,13 @@ main() {
     *)     die "不支持的平台：$(uname -s)" ;;
   esac
 
-  install_deps  || warn "依赖安装未完全成功，继续"
-  install_starship || die "starship 安装失败：下载或 sha256 校验未通过，终止安装（不再继续）"
-  install_font || warn "字体安装未成功：提示符图标可能显示为方块，可稍后手动安装 JetBrainsMonoNL Nerd Font Mono"
-  install_plugins || warn "zsh 插件安装未成功，继续"
+  # 关键依赖失败 = 终止（历史缺陷：warn 后“继续”，带病跑到 verify 才爆 FAIL）
+  install_deps  || die "依赖未就绪：zsh 未装上或 apt 源不可用，终止安装（不再继续）"
+  install_starship || die "starship 未装上：下载或 sha256 校验未通过，终止安装（不再继续）"
+  # 字体 = 纯外观降级，可 warn（后果与补救已写明）；插件失败由 verify 附加 D 硬校验兜底，
+  # 不允许出现“安装未成功，继续”式吞错（CI scan_clean 也盯这个模式）
+  install_font || warn "字体未装上：提示符图标可能显示为方块，可稍后手动安装 JetBrainsMonoNL Nerd Font Mono"
+  install_plugins || warn "zsh 插件未就绪（原因见上方输出），verify.sh 会校验该项并给出根因"
   install_config
   if [ "$CHANGE_SHELL" = 1 ]; then
     set_default_shell || true

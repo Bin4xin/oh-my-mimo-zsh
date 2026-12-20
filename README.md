@@ -61,7 +61,10 @@ x86_64 版 minOS 10.12 → Catalina 可用）、字体拷入 `~/Library/Fonts`�
 
 1. **平台识别**：`uname` → 只跑 `linux`/`macos` 对应分支；Ubuntu 走 apt 分支。
 2. **apt 源**：自动改写为清华 TUNA `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`
-   （改前备份 `ubuntu.sources.bak.<时间戳>`）；`apt-get update` 失败则回滚原始源重试并报告。
+   （改前备份 `ubuntu.sources.bak.<时间戳>`；重复 scheme 的坏行会被**自愈**）。
+   改写后三道校验——写盘无双 scheme、`apt-get update` 成功（退出码 + 输出中无
+   指向镜像的 `Err:` 行）、`zsh` 有安装候选——任一不过即回滚原始源重试并报告；
+   回滚后仍不可用则**终止安装**（zsh 装不上同样终止，不带病继续）。
 3. **依赖**：`apt-get install -y --no-install-recommends zsh git curl unzip fontconfig python3`，
    另装 `zsh-autosuggestions`（apt 优先，失败则按代理顺序 `git clone` 到 `~/.zsh/zsh-autosuggestions`）。
 4. **starship**：**本地优先** —— 用仓库自带 `files/vendor/starship/` 的官方 tarball

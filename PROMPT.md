@@ -18,7 +18,8 @@
 【1. 软件源与下载加速】
 - apt 源改写为清华 TUNA：https://mirrors.tuna.tsinghua.edu.cn/ubuntu/
   （deb822 文件 /etc/apt/sources.list.d/ubuntu.sources，改前备份；
-    如果 apt-get update 失败则回滚原始源并重试，报告回滚结果）
+    改后校验：update 成功且无指向镜像的 Err 行、zsh 有安装候选；
+    任一不过则回滚原始源并重试，报告回滚结果；仍不可用则终止，不继续）
 - GitHub 资产按顺序尝试代理，前一个失败自动换下一个，并记录每个代理的结果：
     https://ghfast.top/  →  https://gh-proxy.com/  →  https://ghproxy.net/  →  直连
   （实测：直连 github.com 连接重置；ghproxy.net 500/403；ghfast.top 最快）

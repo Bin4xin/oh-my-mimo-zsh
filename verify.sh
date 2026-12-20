@@ -69,9 +69,15 @@ head_() { printf '\033[1;36m── %s ──\033[0m\n' "$*"; }
 
 echo
 head_ "步骤 1/5：zsh 版本"
+ZSH_OK=0
 if out="$(zsh --version 2>&1)"; then
   echo "    $out"
-  echo "$out" | grep -qE 'zsh [0-9]' && ok "zsh 可用：$(echo "$out" | head -1)" || bad "zsh 版本输出异常"
+  if echo "$out" | grep -qE 'zsh [0-9]'; then
+    ok "zsh 可用：$(echo "$out" | head -1)"
+    ZSH_OK=1
+  else
+    bad "zsh 版本输出异常"
+  fi
 else
   bad "zsh 未安装或无法执行"
 fi
@@ -101,23 +107,30 @@ else
 fi
 
 head_ "步骤 4/5：交互式 zsh 解析 STARSHIP_CONFIG"
-# 交互式 zsh 的 stdout 会混入用户 zshrc 的 banner / [INF] / ANSI 噪声（真机 Catalina 实测：
-# 干净 zshrc 不会，自定义 zshrc 会），故只取最后一个「以 / 或 ~ 开头」的整行作为路径。
-cfg="$(zsh -i -c 'print -r -- "$STARSHIP_CONFIG"' 2>/dev/null | tr -d '\r' | awk '
-  /^[[:space:]]*[\/~]/ { last = $0 }
-  END { sub(/^[[:space:]]+/, "", last); sub(/[[:space:]]+$/, "", last); print last }')"
-echo "    ${cfg:-<空>}"
-if [ -n "$cfg" ] && [ -f "$cfg" ]; then
-  ok "STARSHIP_CONFIG 指向有效文件"
-  # 让后续 starship 调用与交互式 shell 用同一份配置（用户 zshrc 里 export 的那份）；
-  # 否则 verify 进程内无该变量会退回默认 ~/.config/starship.toml 造成误判。
-  [ -n "${STARSHIP_CONFIG:-}" ] || export STARSHIP_CONFIG="$cfg"
+# zsh 缺失时直接定位到步骤 1，避免产出「<空>」这种看不出根因的误导性 FAIL
+if [ "$ZSH_OK" -ne 1 ]; then
+  bad "STARSHIP_CONFIG 未检查：zsh 不可用（根因见步骤 1）"
 else
-  bad "STARSHIP_CONFIG 无效：${cfg:-<空>}"
+  # 交互式 zsh 的 stdout 会混入用户 zshrc 的 banner / [INF] / ANSI 噪声（真机 Catalina 实测：
+  # 干净 zshrc 不会，自定义 zshrc 会），故只取最后一个「以 / 或 ~ 开头」的整行作为路径。
+  cfg="$(zsh -i -c 'print -r -- "$STARSHIP_CONFIG"' 2>/dev/null | tr -d '\r' | awk '
+    /^[[:space:]]*[\/~]/ { last = $0 }
+    END { sub(/^[[:space:]]+/, "", last); sub(/[[:space:]]+$/, "", last); print last }')"
+  echo "    ${cfg:-<空>}"
+  if [ -n "$cfg" ] && [ -f "$cfg" ]; then
+    ok "STARSHIP_CONFIG 指向有效文件"
+    # 让后续 starship 调用与交互式 shell 用同一份配置（用户 zshrc 里 export 的那份）；
+    # 否则 verify 进程内无该变量会退回默认 ~/.config/starship.toml 造成误判。
+    [ -n "${STARSHIP_CONFIG:-}" ] || export STARSHIP_CONFIG="$cfg"
+  else
+    bad "STARSHIP_CONFIG 无效：${cfg:-<空>}"
+  fi
 fi
 
 head_ "步骤 5/5：随机标语脚本"
-if [ -x "$HOME/.config/starship/random-slogan.zsh" ]; then
+if [ "$ZSH_OK" -ne 1 ]; then
+  bad "标语脚本未检查：zsh 不可用（根因见步骤 1，脚本 shebang 为 /bin/zsh）"
+elif [ -x "$HOME/.config/starship/random-slogan.zsh" ]; then
   slogan="$("$HOME/.config/starship/random-slogan.zsh" 2>&1)"
   echo "    $slogan"
   case "$slogan" in
@@ -147,8 +160,8 @@ rm -f "$verify_err"
 
 head_ "附加 B：默认 shell"
 cur="$(user_shell "$USER")"
-echo "    $USER -> $cur"
-case "$cur" in */zsh) ok "默认 shell 已是 zsh" ;; *) bad "默认 shell 不是 zsh：$cur" ;; esac
+echo "    $USER -> ${cur:-<空>}"
+case "$cur" in */zsh) ok "默认 shell 已是 zsh" ;; *) bad "默认 shell 不是 zsh：${cur:-<空>（未设置/已清空）}" ;; esac
 
 head_ "附加 C：提示符渲染（去掉 ANSI）"
 raw_prompt="$(cd "$HOME" && starship prompt 2>/dev/null)"
@@ -171,25 +184,31 @@ else
 fi
 
 head_ "附加 D：zsh history 与 autosuggestions"
-hist_vars="$(zsh -i -c 'printf "HISTFILE=%s\nHISTSIZE=%s\nSAVEHIST=%s\n" "$HISTFILE" "$HISTSIZE" "$SAVEHIST"' 2>/dev/null | tr -d '\r')"
-# 同样只取最后一次出现（噪声里若碰巧有同名前缀也不会串味），且不把整段噪声打到终端
-hf="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTFILE=//p' | tail -1)"
-hs="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTSIZE=//p' | tail -1)"
-sh_="$(printf '%s\n' "$hist_vars" | sed -n 's/^SAVEHIST=//p' | tail -1)"
-case "$hs"  in ''|*[!0-9]*) hs=0  ;; esac
-case "$sh_" in ''|*[!0-9]*) sh_=0 ;; esac
-echo "    HISTFILE=${hf:-<空>}"
-echo "    HISTSIZE=$hs"
-echo "    SAVEHIST=$sh_"
-if [ -n "$hf" ] && [ "$hs" -gt 0 ] && [ "$sh_" -gt 0 ]; then
-  ok "history 已配置（持久化到 ${hf}，容量 ${hs}）"
+if [ "$ZSH_OK" -ne 1 ]; then
+  # zsh 缺失时 HISTFILE 等必然为空，报出来只会掩盖根因（steps 4/5 已定位到步骤 1）
+  bad "history 未检查：zsh 不可用（根因见步骤 1）"
+  bad "zsh-autosuggestions 未检查：zsh 不可用（根因见步骤 1）"
 else
-  bad "history 未配置（HISTFILE/HISTSIZE/SAVEHIST 为空或 0）"
-fi
-if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' >/dev/null 2>&1; then
-  ok "zsh-autosuggestions 已加载"
-else
-  bad "zsh-autosuggestions 未加载（Ubuntu: apt install zsh-autosuggestions；macOS: 重开终端由 zshrc 克隆）"
+  hist_vars="$(zsh -i -c 'printf "HISTFILE=%s\nHISTSIZE=%s\nSAVEHIST=%s\n" "$HISTFILE" "$HISTSIZE" "$SAVEHIST"' 2>/dev/null | tr -d '\r')"
+  # 同样只取最后一次出现（噪声里若碰巧有同名前缀也不会串味），且不把整段噪声打到终端
+  hf="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTFILE=//p' | tail -1)"
+  hs="$(printf '%s\n' "$hist_vars" | sed -n 's/^HISTSIZE=//p' | tail -1)"
+  sh_="$(printf '%s\n' "$hist_vars" | sed -n 's/^SAVEHIST=//p' | tail -1)"
+  case "$hs"  in ''|*[!0-9]*) hs=0  ;; esac
+  case "$sh_" in ''|*[!0-9]*) sh_=0 ;; esac
+  echo "    HISTFILE=${hf:-<空>}"
+  echo "    HISTSIZE=$hs"
+  echo "    SAVEHIST=$sh_"
+  if [ -n "$hf" ] && [ "$hs" -gt 0 ] && [ "$sh_" -gt 0 ]; then
+    ok "history 已配置（持久化到 ${hf}，容量 ${hs}）"
+  else
+    bad "history 未配置（HISTFILE/HISTSIZE/SAVEHIST 为空或 0）"
+  fi
+  if zsh -i -c '[[ -n ${widgets[autosuggest-accept]} ]] || (( $+functions[_zsh_autosuggest_start] ))' >/dev/null 2>&1; then
+    ok "zsh-autosuggestions 已加载"
+  else
+    bad "zsh-autosuggestions 未加载（Ubuntu: apt install zsh-autosuggestions；macOS: 重开终端由 zshrc 克隆）"
+  fi
 fi
 
 echo
